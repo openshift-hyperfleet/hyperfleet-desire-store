@@ -10,7 +10,7 @@ require (
 	github.com/oapi-codegen/nethttp-middleware v1.3.1
 	github.com/oapi-codegen/runtime v1.9.0
 	github.com/openshift-hyperfleet/hyperfleet-applier v0.1.0-rc1.0.20261109005502-f15f3f8630e1
-	github.com/openshift-hyperfleet/hyperfleet-desire-store-spec v0.2.1
+	github.com/openshift-hyperfleet/hyperfleet-desire-store-spec v0.2.2
 	github.com/openshift-hyperfleet/hyperfleet-logger v0.0.0-20261029163806-e4a361cf7dc9
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
