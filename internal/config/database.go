@@ -1,0 +1,29 @@
+package config
+
+import "github.com/spf13/pflag"
+
+// Database holds the PostgreSQL options common to serve and migrate. The
+// password is read separately from HYPERFLEET_DB_PASSWORD, never from a flag.
+type Database struct {
+	Host    string
+	Port    uint16
+	Name    string
+	User    string
+	SSLMode string
+	CAFile  string
+}
+
+func DefaultDatabase() Database {
+	return Database{Port: 5432}
+}
+
+func (c *Database) BindFlags(flags *pflag.FlagSet) {
+	usage := func(name, help string) string { return help + " (" + flagEnv[name] + ")" }
+	flags.StringVar(&c.Host, "db-host", c.Host, usage("db-host", "single PostgreSQL TCP hostname or IP address, required"))
+	flags.Uint16Var(&c.Port, "db-port", c.Port, usage("db-port", "PostgreSQL TCP port"))
+	flags.StringVar(&c.Name, "db-name", c.Name, usage("db-name", "PostgreSQL database: desire_store, required"))
+	flags.StringVar(&c.User, "db-user", c.User, usage("db-user", "PostgreSQL login role, required"))
+	flags.StringVar(&c.SSLMode, "db-sslmode", c.SSLMode, usage("db-sslmode", "PostgreSQL TLS mode: verify-full, required"))
+	flags.StringVar(&c.CAFile, "db-ca-file", c.CAFile,
+		usage("db-ca-file", "PEM CA bundle for PostgreSQL server verification, required"))
+}

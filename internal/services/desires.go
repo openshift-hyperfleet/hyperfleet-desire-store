@@ -75,14 +75,30 @@ type StatusInput struct {
 const fieldBody = "body"
 
 type desireService struct {
-	store           Store
-	sweeperIdentity string
+	store Store
+	opts  Options
 }
 
-// NewDesireService serves the store; sweeperIdentity is the hf_identity that
-// the sweeper's Wristbands carry.
-func NewDesireService(store Store, sweeperIdentity string) DesireService {
-	return &desireService{store: store, sweeperIdentity: sweeperIdentity}
+type Options struct {
+	SweeperIdentity string
+	Sweeper         desire.SweeperStore
+	Acquire         func(context.Context, auth.Caller) (context.Context, func(), error)
+	References      ReferenceReader
+}
+
+func NewDesireService(store Store, opts Options) DesireService {
+	return &desireService{store: store, opts: opts}
+}
+
+func (s *desireService) admit(ctx context.Context, caller auth.Caller) (context.Context, func(), *errors.ServiceError) {
+	if s.opts.Acquire == nil {
+		return ctx, func() {}, nil
+	}
+	acquired, release, err := s.opts.Acquire(ctx, caller)
+	if err != nil {
+		return nil, nil, storeError(err, desire.Identity{}, 0, nil)
+	}
+	return acquired, release, nil
 }
 
 // List lists the partition's desires. Every caller in the partition may list.
@@ -91,6 +107,18 @@ func (s *desireService) List(ctx context.Context, caller auth.Caller, partition 
 ) {
 	if err := authorizePartition(caller, partition); err != nil {
 		return Page{}, err
+	}
+	ctx, release, problem := s.admit(ctx, caller)
+	if problem != nil {
+		return Page{}, problem
+	}
+	defer release()
+	if s.opts.References != nil {
+		page, err := readPage(ctx, s.opts.References, partition, query)
+		if err != nil {
+			return Page{}, storeError(err, desire.Identity{}, 0, nil)
+		}
+		return page, nil
 	}
 	var refs []Reference
 	for _, desireType := range query.Types {
@@ -110,6 +138,11 @@ func (s *desireService) Get(ctx context.Context, caller auth.Caller, id desire.I
 	if err := authorizePartition(caller, id.ManagementCluster); err != nil {
 		return Desire{}, err
 	}
+	ctx, release, problem := s.admit(ctx, caller)
+	if problem != nil {
+		return Desire{}, problem
+	}
+	defer release()
 	d, err := s.fetch(ctx, id)
 	if err != nil {
 		return Desire{}, storeError(err, id, 0, nil)
@@ -127,12 +160,17 @@ func (s *desireService) Write(ctx context.Context, caller auth.Caller, id desire
 	if err := s.authorize(caller, id, opWrite); err != nil {
 		return Desire{}, false, err
 	}
+	ctx, release, problem := s.admit(ctx, caller)
+	if problem != nil {
+		return Desire{}, false, problem
+	}
+	defer release()
 	// The handlers accept a version only on an ApplyDesire.
 	if id.Type == desire.TypeApply && input.Version > 0 {
 		stored, err := s.updateSpec(ctx, caller.Identity, id, input)
 		return stored, false, err
 	}
-	stored, err := s.create(ctx, caller.Identity, id, input)
+	stored, err := s.create(ctx, caller, id, input)
 	return stored, err == nil, err
 }
 
@@ -150,13 +188,14 @@ func (s *desireService) updateSpec(ctx context.Context, owner string, id desire.
 	return Desire{Apply: &d}, nil
 }
 
-func (s *desireService) create(ctx context.Context, owner string, id desire.Identity, input WriteInput) (
+func (s *desireService) create(ctx context.Context, caller auth.Caller, id desire.Identity, input WriteInput) (
 	Desire, *errors.ServiceError,
 ) {
 	var (
 		stored       Desire
 		invalid, err error
 	)
+	owner := caller.Identity
 	switch id.Type {
 	case desire.TypeApply:
 		d := desire.ApplyDesire{
@@ -170,7 +209,11 @@ func (s *desireService) create(ctx context.Context, owner string, id desire.Iden
 	case desire.TypeDelete:
 		d := desire.DeleteDesire{Identity: id, Owner: owner, OriginID: input.ResourceID}
 		if invalid = d.Validate(); invalid == nil {
-			d, err = s.store.CreateDeleteDesire(ctx, d)
+			if s.isSweeper(caller) {
+				d, err = s.opts.Sweeper.CreateDeleteDesire(ctx, d)
+			} else {
+				d, err = s.store.CreateDeleteDesire(ctx, d)
+			}
 		}
 		stored = Desire{Delete: &d}
 	case desire.TypeRead:
@@ -202,6 +245,11 @@ func (s *desireService) WriteStatus(ctx context.Context, caller auth.Caller, id 
 	if err := s.authorize(caller, id, opWriteStatus); err != nil {
 		return err
 	}
+	ctx, release, problem := s.admit(ctx, caller)
+	if problem != nil {
+		return problem
+	}
+	defer release()
 	var err error
 	switch id.Type {
 	case desire.TypeApply:
@@ -225,14 +273,27 @@ func (s *desireService) Delete(ctx context.Context, caller auth.Caller, id desir
 	if err := s.authorize(caller, id, opDelete); err != nil {
 		return err
 	}
+	ctx, release, problem := s.admit(ctx, caller)
+	if problem != nil {
+		return problem
+	}
+	defer release()
 	var err error
 	switch id.Type {
 	case desire.TypeApply:
 		err = s.store.DeleteApplyDesire(ctx, id, caller.Identity, version)
 	case desire.TypeDelete:
-		err = s.store.DeleteDeleteDesire(ctx, id, caller.Identity, version)
+		if s.isSweeper(caller) {
+			err = s.opts.Sweeper.DeleteDeleteDesire(ctx, id, version)
+		} else {
+			err = s.store.DeleteDeleteDesire(ctx, id, caller.Identity, version)
+		}
 	case desire.TypeRead:
-		err = s.store.DeleteReadDesire(ctx, id, caller.Identity, version)
+		if s.isSweeper(caller) {
+			err = s.opts.Sweeper.DeleteReadDesire(ctx, id, version)
+		} else {
+			err = s.store.DeleteReadDesire(ctx, id, caller.Identity, version)
+		}
 	default:
 		err = unknownType(id.Type)
 	}
@@ -247,7 +308,11 @@ func (s *desireService) authorize(caller auth.Caller, id desire.Identity, op ope
 	if err := authorizePartition(caller, id.ManagementCluster); err != nil {
 		return err
 	}
-	return authorizeOperation(caller, s.sweeperIdentity, op, id.Type)
+	return authorizeOperation(caller, s.opts.SweeperIdentity, op, id.Type)
+}
+
+func (s *desireService) isSweeper(caller auth.Caller) bool {
+	return s.opts.Sweeper != nil && roleOf(caller, s.opts.SweeperIdentity) == roleSweeper
 }
 
 func (s *desireService) references(ctx context.Context, partition string, desireType desire.DesireType) (
@@ -296,14 +361,20 @@ func (s *desireService) fetch(ctx context.Context, id desire.Identity) (Desire, 
 	}
 }
 
-// failed maps a failed store write. After a version conflict it reads the
-// stored version for the error; the read is not atomic with the failed write,
-// so it reports the version at read time.
+type observedVersion interface {
+	error
+	ActualVersion() int64
+}
+
+// failed maps a failed store write, preferring the version observed by the
+// mutation. Stores that return only the shared sentinel need a fallback read.
 func (s *desireService) failed(ctx context.Context, err error, id desire.Identity, expected int64,
 ) *errors.ServiceError {
 	var actual *int64
 	if stderrors.Is(err, desire.ErrVersionConflict) {
-		if stored, getErr := s.fetch(ctx, id); getErr == nil {
+		if conflict, ok := stderrors.AsType[observedVersion](err); ok {
+			actual = new(conflict.ActualVersion())
+		} else if stored, getErr := s.fetch(ctx, id); getErr == nil {
 			actual = new(stored.Version())
 		}
 	}

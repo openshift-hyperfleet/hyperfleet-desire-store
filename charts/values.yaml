@@ -140,7 +140,8 @@ lifecycle:
 config:
   # -- Wristband claim that carries the caller's partition (required)
   partitionClaim: ""
-  # -- Connection pool size of the Postgres store, at least 1 (required)
+  # -- Maximum PostgreSQL connections per service replica (required, at least 2).
+  # Size it to fit your database's connection budget across all replicas.
   dbMaxConcurrency: ""
   # -- `hf_identity` of the centralized sweeper,
   # `system:serviceaccount:<namespace>:<name>` (required)

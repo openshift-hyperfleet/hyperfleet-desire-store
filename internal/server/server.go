@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 5 * time.Second
 	writeTimeout      = 30 * time.Second
+	responseReserve   = 5 * time.Second
 	idleTimeout       = 60 * time.Second
 
 	healthReadTimeout = 5 * time.Second
@@ -31,6 +33,9 @@ const (
 type Options struct {
 	// Addr is the listen address of the data plane.
 	Addr string
+	// APIListener supplies an already-bound data-plane listener instead of Addr.
+	// If startup fails before serving begins, the caller still owns it.
+	APIListener net.Listener
 	// HealthAddr is the listen address of the liveness and readiness
 	// endpoints.
 	HealthAddr string
@@ -87,10 +92,61 @@ func New(api, metrics http.Handler, opts Options, log *slog.Logger) *Server {
 // Run starts the three listeners and blocks until ctx is canceled or a listener
 // fails. Canceling ctx starts the graceful shutdown sequence.
 func (s *Server) Run(ctx context.Context) error {
+	return s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(), error) {
+		return s.api.Handler, nil, nil
+	})
+}
+
+type startupResult struct {
+	api   http.Handler
+	close func()
+	err   error
+}
+
+// RunWithStartup serves probes and metrics while initializing the API.
+// initialize returns a cleanup function even if startup only partially succeeded.
+func (s *Server) RunWithStartup(ctx context.Context,
+	initialize func(context.Context) (http.Handler, func(), error),
+) error {
 	failures := make(chan error, 3)
-	go s.listen("api", s.api, failures)
-	go s.listen("health", s.health, failures)
-	go s.listen("metrics", s.metrics, failures)
+	if err := s.listen("health", s.health, failures); err != nil {
+		return err
+	}
+	if err := s.listen("metrics", s.metrics, failures); err != nil {
+		return errors.Join(err, s.shutdown(nil))
+	}
+
+	// Keep startup dependencies alive through an ordinary HTTP drain. If a
+	// signal arrives during startup, cancel immediately instead.
+	startupCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	initialized := make(chan startupResult, 1)
+	go func() {
+		api, closeResources, err := initialize(startupCtx)
+		initialized <- startupResult{api, closeResources, err}
+	}()
+	var result startupResult
+	select {
+	case result = <-initialized:
+	case <-ctx.Done():
+		cancel()
+		return s.shutdown(waitForStartup(initialized))
+	case err := <-failures:
+		cancel()
+		return errors.Join(err, s.shutdown(waitForStartup(initialized)))
+	}
+	if ctx.Err() != nil {
+		return s.shutdown(result.close)
+	}
+	if result.err != nil {
+		return errors.Join(result.err, s.shutdown(result.close))
+	}
+	s.api.Handler = limitRequestWork(result.api, writeTimeout, responseReserve)
+	if s.opts.APIListener != nil {
+		serveListener("api", s.api, s.opts.APIListener, failures)
+	} else if err := s.listen("api", s.api, failures); err != nil {
+		return errors.Join(err, s.shutdown(result.close))
+	}
 
 	s.ready.Store(true)
 	s.log.InfoContext(ctx, "Desire Store API started",
@@ -107,13 +163,35 @@ func (s *Server) Run(ctx context.Context) error {
 		s.ready.Store(false)
 		// Shut the surviving listener down before returning, so a failure on
 		// one port does not leave the process half serving.
-		if shutdownErr := s.shutdown(); shutdownErr != nil {
-			s.logShutdownError(ctx, "shutdown after a listener failure did not complete", shutdownErr)
-		}
-		return err
+		return errors.Join(err, s.shutdown(result.close))
 	}
 
-	return s.shutdown()
+	return s.shutdown(result.close)
+}
+
+func waitForStartup(initialized <-chan startupResult) func() {
+	return func() {
+		if result := <-initialized; result.close != nil {
+			result.close()
+		}
+	}
+}
+
+func limitRequestWork(next http.Handler, writeBudget, reserve time.Duration) http.Handler {
+	if next == nil {
+		next = http.DefaultServeMux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline := time.Now().Add(writeBudget)
+		// Use the same absolute deadline for the socket and handler budget.
+		// net/http also sets its own timeout for errors before this handler runs.
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil {
+			slog.WarnContext(r.Context(), "could not set the REST response deadline", "error", err)
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), deadline.Add(-reserve))
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // Shutdown implements the graceful shutdown sequence: mark not ready, drain
@@ -142,11 +220,32 @@ func stop(ctx context.Context, name string, srv *http.Server) error {
 	return fmt.Errorf("stopping the %s listener: %w", name, errors.Join(err, srv.Close()))
 }
 
-func (s *Server) shutdown() error {
+func (s *Server) shutdown(closeResources func()) error {
 	ctx, cancel := context.WithTimeout(context.Background(), s.opts.ShutdownTimeout)
 	defer cancel()
+	drain := ctx
+	if closeResources != nil {
+		deadline, _ := ctx.Deadline()
+		reserve := min(2*time.Second, s.opts.ShutdownTimeout/3)
+		var stopDrain context.CancelFunc
+		drain, stopDrain = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer stopDrain()
+	}
 
-	if err := s.Shutdown(ctx); err != nil {
+	err := s.Shutdown(drain)
+	if closeResources != nil {
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			closeResources()
+		}()
+		select {
+		case <-closed:
+		case <-ctx.Done():
+			err = errors.Join(err, fmt.Errorf("closing API dependencies: %w", ctx.Err()))
+		}
+	}
+	if err != nil {
 		s.logShutdownError(ctx, "graceful shutdown did not complete", err)
 		return err
 	}
@@ -175,8 +274,19 @@ func (s *Server) healthHandler() http.Handler {
 
 // listen serves one listener and reports a failure on errs. A listener that
 // stops because of Shutdown is not a failure.
-func (s *Server) listen(name string, srv *http.Server, errs chan<- error) {
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		errs <- errors.Join(errors.New(name+" listener"), err)
+func (s *Server) listen(name string, srv *http.Server, errs chan<- error) error {
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return fmt.Errorf("%s listener: %w", name, err)
 	}
+	serveListener(name, srv, listener, errs)
+	return nil
+}
+
+func serveListener(name string, srv *http.Server, listener net.Listener, errs chan<- error) {
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errs <- fmt.Errorf("%s listener: %w", name, err)
+		}
+	}()
 }

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"slices"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
@@ -41,6 +42,45 @@ type Page struct {
 // namespace, name.
 type ListKey [5]string
 
+// ReferenceReader reads one type in key order, excluding the cursor and
+// returning at most count rows. It does not read full desire documents.
+type ReferenceReader interface {
+	ListReferences(ctx context.Context, partition string, typ desire.DesireType, after *ListKey, count int) (
+		[]Reference, error,
+	)
+}
+
+func readPage(ctx context.Context, reader ReferenceReader, partition string, query ListQuery) (Page, error) {
+	limit := query.Limit
+	if limit < 1 {
+		limit = DefaultListLimit
+	}
+	limit = min(limit, MaxListLimit)
+	types := slices.Clone(query.Types)
+	slices.Sort(types)
+	refs := make([]Reference, 0, limit+1)
+	for _, typ := range slices.Compact(types) {
+		var after *ListKey
+		if query.After != nil {
+			if string(typ) < query.After[0] {
+				continue
+			}
+			if string(typ) == query.After[0] {
+				after = query.After
+			}
+		}
+		rows, err := reader.ListReferences(ctx, partition, typ, after, limit+1-len(refs))
+		if err != nil {
+			return Page{}, err
+		}
+		refs = append(refs, rows...)
+		if len(refs) > limit {
+			break
+		}
+	}
+	return trimPage(refs, limit), nil
+}
+
 // KeyOf returns the pagination key of a reference.
 func KeyOf(ref Reference) ListKey {
 	id := ref.Identity
@@ -65,9 +105,13 @@ func pageOf(refs []Reference, query ListQuery) Page {
 		}
 		refs = refs[start:]
 	}
+	return trimPage(refs, query.Limit)
+}
+
+func trimPage(refs []Reference, limit int) Page {
 	page := Page{Items: refs}
-	if len(refs) > query.Limit {
-		page.Items = refs[:query.Limit]
+	if len(refs) > limit {
+		page.Items = refs[:limit]
 		page.Next = new(KeyOf(page.Items[len(page.Items)-1]))
 	}
 	return page

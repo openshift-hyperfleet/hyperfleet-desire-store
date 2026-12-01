@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/config"
+	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/database"
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/metrics"
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/server"
 )
@@ -55,15 +56,24 @@ func serve(ctx context.Context, cfg config.Config) error {
 	// locally. Both start the same graceful shutdown.
 	shutdownCtx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-
-	// The v1 routes are mounted here once the store is wired in; until then
-	// every path is a 404 and the listener only matches the deployment shape.
-	// handlers.NewRouter takes m when it is mounted.
-	api := http.NewServeMux()
 	m := metrics.New(version, commit)
 	opts := server.Options{
 		Addr: cfg.ServerAddr, HealthAddr: cfg.HealthAddr, MetricsAddr: cfg.MetricsAddr,
 		ShutdownTimeout: cfg.ShutdownTimeout,
 	}
-	return server.New(api, m.Handler(), opts, logger).Run(shutdownCtx)
+	return server.New(nil, m.Handler(), opts, logger).RunWithStartup(shutdownCtx,
+		func(startupCtx context.Context) (http.Handler, func(), error) {
+			pool, openErr := database.OpenPool(startupCtx, cfg.DB, cfg.DBMaxConcurrency)
+			if openErr != nil {
+				return nil, nil, openErr
+			}
+			api, closeValidator, apiErr := server.NewAPI(startupCtx, cfg, pool, m, logger)
+			if apiErr != nil {
+				return nil, pool.Close, apiErr
+			}
+			return api, func() {
+				closeValidator()
+				pool.Close()
+			}, nil
+		})
 }

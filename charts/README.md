@@ -82,7 +82,7 @@ helm install hyperfleet-desire-store ./charts \
 | lifecycle | object | `{"preStop":{"exec":{"command":["sleep","5"]}}}` | Container lifecycle hooks. The `preStop` sleep lets endpoint removal propagate before the service starts to shut down. The render accepts `preStop.sleep.seconds`, `exec` `["sleep", "N"]`, or a shell running `sleep N`. Set `lifecycle.preStop.exec` to `null` when using `preStop.sleep.seconds`. |
 | config | object | See values.yaml | Service settings, rendered to a ConfigMap of environment variables (see docs/config.md). The listen addresses are not settings here: they come from `ports.api`, `observability.healthPort` and `observability.metricsPort`. Settings marked "required" have no default and the render fails while they are empty. |
 | config.partitionClaim | string | `""` | Wristband claim that carries the caller's partition (required) |
-| config.dbMaxConcurrency | string | `""` | Connection pool size of the Postgres store, at least 1 (required) |
+| config.dbMaxConcurrency | string | `""` | Maximum PostgreSQL connections per service replica (required, at least 2). Size it to fit your database's connection budget across all replicas. |
 | config.sweeperIdentity | string | `""` | `hf_identity` of the centralized sweeper, `system:serviceaccount:<namespace>:<name>` (required) |
 | config.wristband.issuer | string | `""` | `iss` claim every Wristband must carry (required) |
 | config.wristband.audience | string | `""` | `aud` claim every Wristband must carry (required) |

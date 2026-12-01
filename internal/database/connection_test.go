@@ -1,0 +1,121 @@
+package database
+
+import (
+	"context"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/config"
+)
+
+const verifiedTLSMode = "verify-full"
+
+func TestConnectionConfigUsesOnlyExplicitSettings(t *testing.T) {
+	opts := dbTestOptions(t)
+	opts.Host = "::1"
+	opts.User = "runtime db'&+=% user"
+	password := "dont log this &+= % password"
+	t.Setenv(passwordEnv, password)
+	for env, value := range map[string]string{
+		"PGHOST": "/tmp", "PGPORT": "6543", "PGDATABASE": "hyperfleet", "PGUSER": "other",
+		"PGPASSWORD": "other", "PGPASSFILE": "/missing/pgpass", "PGSSLMODE": "allow",
+		"PGSSLROOTCERT": "system", "PGSSLCERT": "/missing/cert", "PGSSLKEY": "/missing/key",
+		"PGSSLNEGOTIATION": "direct", "PGOPTIONS": "-c search_path=public",
+	} {
+		t.Setenv(env, value)
+	}
+	cfg, err := connectionConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.ConnConfig
+	if c.Host != opts.Host || c.Port != opts.Port || c.Database != opts.Name ||
+		c.User != opts.User || c.Password != password {
+		t.Fatal("driver settings differ from the service's explicit connection settings")
+	}
+	if c.TLSConfig.ServerName != opts.Host || c.TLSConfig.RootCAs == nil ||
+		c.TLSConfig.InsecureSkipVerify || len(c.Fallbacks) != 0 {
+		t.Fatal("expected one verified TLS connection")
+	}
+	if len(c.RuntimeParams) != 1 || c.RuntimeParams["application_name"] != "hyperfleet-desire-store" ||
+		c.SSLNegotiation != "postgres" {
+		t.Fatal("inherited startup parameters remain in the driver config")
+	}
+	if strings.Contains(c.ConnString(), password) {
+		t.Fatal("password was retained in the driver's connection string")
+	}
+}
+
+func TestConnectionConfigRejectsMissingOrUnsafeSettings(t *testing.T) {
+	opts := dbTestOptions(t)
+	const hostSetting = "db-host"
+	for _, tc := range []struct {
+		name    string
+		modify  func(*config.Database)
+		setting string
+	}{
+		{"missing host", func(c *config.Database) { c.Host = "" }, hostSetting},
+		{"unix socket", func(c *config.Database) { c.Host = "/var/run/postgresql" }, hostSetting},
+		{"multiple hosts", func(c *config.Database) { c.Host = "db1,db2" }, hostSetting},
+		{"zero port", func(c *config.Database) { c.Port = 0 }, "db-port"},
+		{"implicit database", func(c *config.Database) { c.Name = "" }, "db-name"},
+		{"wrong database", func(c *config.Database) { c.Name = "hyperfleet" }, "db-name"},
+		{"missing user", func(c *config.Database) { c.User = " " }, "db-user"},
+		{"missing TLS mode", func(c *config.Database) { c.SSLMode = "" }, verifiedTLSMode},
+		{"weak TLS mode", func(c *config.Database) { c.SSLMode = "require" }, verifiedTLSMode},
+		{"missing CA bundle", func(c *config.Database) { c.CAFile = "" }, "db-ca-file"},
+		{"unreadable CA bundle", func(c *config.Database) { c.CAFile += ".missing" }, "db-ca-file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := opts
+			tc.modify(&c)
+			_, err := connectionConfig(c)
+			if err == nil || !strings.Contains(err.Error(), tc.setting) || strings.Contains(err.Error(), "test-password") {
+				t.Fatal("expected an error naming the invalid setting without the password")
+			}
+		})
+	}
+	t.Run("missing password", func(t *testing.T) {
+		t.Setenv(passwordEnv, "")
+		t.Setenv("PGPASSWORD", "not-the-service-password")
+		if _, err := connectionConfig(opts); err == nil || !strings.Contains(err.Error(), passwordEnv) {
+			t.Fatal("expected an error requiring the service password")
+		}
+	})
+	t.Run("inherited service", func(t *testing.T) {
+		t.Setenv("PGSERVICE", "other")
+		if _, err := connectionConfig(opts); err == nil || !strings.Contains(err.Error(), "PGSERVICE") {
+			t.Fatal("expected an error rejecting PGSERVICE")
+		}
+	})
+}
+
+func TestStartupDoesNotReturnAnUnverifiedPool(t *testing.T) {
+	opts := dbTestOptions(t)
+	// A canceled startup must fail even with syntactically valid TLS settings.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if pool, err := OpenPool(ctx, opts, 2); err == nil || pool != nil {
+		t.Fatal("startup returned a pool without connecting")
+	}
+}
+
+func dbTestOptions(t *testing.T) config.Database {
+	t.Helper()
+	t.Setenv(passwordEnv, "test-password")
+	t.Setenv("PGSERVICE", "")
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	caFile := filepath.Join(t.TempDir(), "ca #%&.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caFile, cert, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return config.Database{Host: "127.0.0.1", Port: 5432, Name: dbName,
+		User: "runtime", SSLMode: verifiedTLSMode, CAFile: caFile}
+}

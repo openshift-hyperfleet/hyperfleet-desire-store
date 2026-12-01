@@ -59,7 +59,8 @@ func newTestAPI(t *testing.T, opts ...func(*apiOptions)) *testAPI {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	m := metrics.New("test", "test")
-	handler, err := NewRouter(services.NewDesireService(options.store, authtest.SweeperID), validator, m, logger)
+	service := services.NewDesireService(options.store, services.Options{SweeperIdentity: authtest.SweeperID})
+	handler, err := NewRouter(service, validator, m, logger)
 	if err != nil {
 		t.Fatalf("NewRouter() error: %v", err)
 	}

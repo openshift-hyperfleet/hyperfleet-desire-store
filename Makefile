@@ -81,6 +81,10 @@ run: build ## Run the service locally
 test: generate ## Run unit tests with the race detector
 	$(GO) test -race -coverprofile=coverage.out ./...
 
+.PHONY: test-integration
+test-integration: generate ## Run integration tests against disposable TLS PostgreSQL (requires Docker)
+	$(GO) test -race -tags=integration -count=1 ./test/integration/...
+
 .PHONY: test-all
 test-all: fmt-check vet lint test test-helm ## Run every check a presubmit runs
 

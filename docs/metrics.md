@@ -7,10 +7,8 @@ metrics listener. The listener address is set by `--metrics-addr` or
 fixes. The listener has no authentication. Expose it only to the monitoring
 stack, not through the gateway.
 
-The request metrics count what `handlers.NewRouter` serves. `serve` does not
-mount that router yet, so a running process shows only `hyperfleet_desire_store_build_info`
-and the Go and process metrics until the store is wired in. An unobserved
-metric with labels emits no lines.
+The request metrics count REST v1 traffic, including requests rejected by
+authentication or validation. An unobserved metric with labels emits no lines.
 
 ## Metrics
 
@@ -106,7 +104,7 @@ stays in the selectors and the Target up panel. This needs the chart's
 (`namespace`, `service`, `component`) for the variables to fill.
 
 No panel uses a `partition` label (see [Per-partition data](#per-partition-data)).
-The request panels stay empty until `serve` mounts the router.
+The request panels populate as the router observes traffic.
 
 ## Per-partition data
 

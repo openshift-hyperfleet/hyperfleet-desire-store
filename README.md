@@ -29,10 +29,9 @@ authorizes callers from the Wristband claims, serves the five operations, and
 answers errors in the Error Model format. Its tests run
 against the shared store interface with the Applier's in-memory store.
 
-`serve` does not mount this layer yet. Every data-plane path returns a
-plain-text 404. The Postgres store backend
-([HYPERFLEET-1671](https://redhat.atlassian.net/browse/HYPERFLEET-1671)) mounts
-it.
+`serve` mounts the REST v1 router on a PostgreSQL connection pool. Run
+`migrate` with the schema owner's login before starting `serve` with the
+runtime login. Both commands require verified TLS and an explicit CA bundle.
 
 ## Quick start
 
@@ -41,6 +40,7 @@ make generate   # OpenAPI types and client into pkg/api/openapi; build, test, ve
 make build      # bin/hyperfleet-desire-store
 make run        # serve with text logs on :8000, :8080 and :9090; set the required settings first
 make test       # unit tests with the race detector
+make test-integration # conformance and HTTP tests with disposable TLS PostgreSQL; requires Docker
 make lint       # golangci-lint, pinned in tools/go.mod
 make ci-validate  # everything CI runs, except the image build
 ```
@@ -54,7 +54,7 @@ make ci-validate  # everything CI runs, except the image build
 | `8080` | `/healthz` | Liveness. Reports process state only, never a dependency. |
 | `8080` | `/readyz` | Readiness. `503` during startup and across the shutdown drain. |
 | `9090` | `/metrics` | Prometheus metrics. See [docs/metrics.md](docs/metrics.md). |
-| `8000` | `/api/hyperfleet/desire-store/v1/...` | Desire Store REST v1 data plane, not mounted yet (see [Status](#status)). |
+| `8000` | `/api/hyperfleet/desire-store/v1/...` | Desire Store REST v1 data plane. |
 
 The probes follow the [health endpoints standard](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/standards/health-endpoints.md).
 `/metrics` follows the [metrics standard](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/standards/metrics.md).
@@ -87,11 +87,9 @@ missing or invalid. The Wristband settings name the issuer, audience, signing
 algorithms, and key set of the Wristbands that the gateway issues.
 `--partition-claim` names the Wristband claim that carries the caller's
 partition. No setting turns the partition check off. `--sweeper-identity` is
-the `hf_identity` of the centralized sweeper. `--db-max-concurrency` is the
-connection pool size for the Postgres store.
-
-`serve` validates these settings, but nothing uses them until the REST v1 layer
-is mounted (see [Status](#status)).
+the `hf_identity` of the centralized sweeper. `--db-max-concurrency` sets the
+maximum PostgreSQL connections per service replica. It must be at least `2`.
+Size it to fit your database's connection budget across all replicas.
 
 See [Configuration](docs/config.md) for the complete option reference,
 validation rules, and supported configuration sources.

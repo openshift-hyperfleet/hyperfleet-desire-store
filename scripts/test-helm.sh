@@ -289,22 +289,28 @@ pass "a 64-character tag gives a valid label and an unchanged image"
 
 run_test "required settings"
 for setting in image.registry image.repository image.tag \
-  config.partitionClaim config.dbMaxConcurrency config.sweeperIdentity \
+  config.partitionClaim config.sweeperIdentity \
   config.wristband.issuer config.wristband.audience config.wristband.jwksUrl; do
   assert_render_fails "$setting must be set" --set "$setting="
 done
 pass "each empty image value and required setting fails the render"
 
 run_test "dbMaxConcurrency"
-expected_error="config.dbMaxConcurrency must be set to an integer of at least 1"
-for value in 0 -1; do
+min_pool_size=2
+max_pool_size=$(((1 << 31) - 1))
+above_max_pool_size=$((max_pool_size + 1))
+expected_error="config.dbMaxConcurrency must be an integer between $min_pool_size and $max_pool_size"
+assert_render_fails "$expected_error" --set config.dbMaxConcurrency=
+for value in 0 -1 1 "$above_max_pool_size"; do
   assert_render_fails "$expected_error" --set "config.dbMaxConcurrency=$value"
 done
-for value in 0 -1 ten 5.0 9223372036854775808; do
+for value in 0 -1 1 ten 5.0 "$above_max_pool_size" 9223372036854775808; do
   assert_render_fails "$expected_error" --set-string "config.dbMaxConcurrency=$value"
 done
-out=$(render --set config.dbMaxConcurrency=1)
-assert_line "$out" '  HYPERFLEET_DB_MAX_CONCURRENCY: "1"' "dbMaxConcurrency integer value was not rendered"
+out=$(render --set "config.dbMaxConcurrency=$min_pool_size")
+assert_line "$out" "  HYPERFLEET_DB_MAX_CONCURRENCY: \"$min_pool_size\"" "dbMaxConcurrency lower bound was not rendered"
+out=$(render --set "config.dbMaxConcurrency=$max_pool_size")
+assert_line "$out" "  HYPERFLEET_DB_MAX_CONCURRENCY: \"$max_pool_size\"" "dbMaxConcurrency upper bound was not rendered"
 out=$(render --set-string "config.dbMaxConcurrency= 5 ")
 assert_line "$out" '  HYPERFLEET_DB_MAX_CONCURRENCY: "5"' "dbMaxConcurrency string value was not trimmed"
 pass "the ConfigMap contains the validated positive integer"

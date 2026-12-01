@@ -124,6 +124,98 @@ func TestRunReturnsAfterContextCancellation(t *testing.T) {
 	}
 }
 
+func TestProbesAndMetricsBeforeInitialization(t *testing.T) {
+	apiAddr, healthAddr, metricsAddr := freeAddr(t), freeAddr(t), freeAddr(t)
+	s := New(nil, metricsHandler, Options{Addr: apiAddr, HealthAddr: healthAddr, MetricsAddr: metricsAddr,
+		ShutdownTimeout: 5 * time.Second}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finish := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- s.RunWithStartup(ctx, func(startup context.Context) (http.Handler, func(), error) {
+			select {
+			case <-finish:
+				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNoContent)
+				}), nil, nil
+			case <-startup.Done():
+				return nil, nil, startup.Err()
+			}
+		})
+	}()
+	health := "http://" + healthAddr
+	waitForStatus(t, health+"/healthz", http.StatusOK)
+	waitForStatus(t, health+"/readyz", http.StatusServiceUnavailable)
+	waitForStatus(t, "http://"+metricsAddr+"/metrics", http.StatusOK)
+	if code := statusOf(t.Context(), "http://"+apiAddr); code != 0 {
+		t.Fatalf("data plane answered %d before initialization", code)
+	}
+	close(finish)
+	waitForStatus(t, health+"/readyz", http.StatusOK)
+	waitForStatus(t, "http://"+apiAddr, http.StatusNoContent)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShutdownBoundsDrainAndDependencyCleanupTogether(t *testing.T) {
+	apiAddr, healthAddr, metricsAddr := freeAddr(t), freeAddr(t), freeAddr(t)
+	const budget = 300 * time.Millisecond
+	s := New(nil, metricsHandler, Options{Addr: apiAddr, HealthAddr: healthAddr, MetricsAddr: metricsAddr,
+		ShutdownTimeout: budget}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inHandler, inClose := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	done := make(chan error, 1)
+	go func() {
+		done <- s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(), error) {
+			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					close(inHandler)
+					<-release
+				}), func() {
+					close(inClose)
+					<-release
+				}, nil
+		})
+	}()
+	waitForStatus(t, "http://"+healthAddr+"/readyz", http.StatusOK)
+	request := make(chan int, 1)
+	go func() { request <- statusOf(t.Context(), "http://"+apiAddr) }()
+	select {
+	case <-inHandler:
+	case <-time.After(5 * time.Second):
+		t.Fatal("data plane did not accept the request")
+	}
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "closing API dependencies") {
+			t.Fatalf("Run returned %v, want a dependency cleanup deadline", err)
+		}
+		if !strings.Contains(err.Error(), "stopping the api listener") {
+			t.Fatalf("Run returned %v, want a data-plane drain deadline", err)
+		}
+	case <-time.After(budget + 500*time.Millisecond):
+		t.Fatalf("shutdown exceeded %s plus scheduling allowance", budget)
+	}
+	if code := <-request; code != 0 {
+		t.Fatalf("request returned %d, want forced connection close", code)
+	}
+	select {
+	case <-inClose:
+		if elapsed := time.Since(start); elapsed >= budget+500*time.Millisecond {
+			t.Fatalf("shutdown took %s", elapsed)
+		}
+	default:
+		t.Fatal("dependency cleanup never started")
+	}
+}
+
 // TestReadinessIsUnavailableDuringTheDrain runs all three listeners, holds one
 // data-plane request open, and cancels Run. /readyz must answer 503 while the
 // request drains, and the request must still complete.

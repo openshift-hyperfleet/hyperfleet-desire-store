@@ -1,6 +1,8 @@
 package config
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,29 @@ func load(t *testing.T, args ...string) (Config, error) {
 		t.Fatalf("parsing flags: %v", err)
 	}
 	return cfg, ApplyEnv(flags)
+}
+
+func TestPoolSizeBounds(t *testing.T) {
+	for _, size := range []int{2, math.MaxInt32} {
+		cfg := validConfig(t)
+		cfg.DBMaxConcurrency = size
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("pool size %d should be valid: %v", size, err)
+		}
+	}
+	// On 32-bit builds the flag parser itself rejects this value.
+	if strconv.IntSize == 64 {
+		t.Setenv(envDBMaxConcurrency, strconv.FormatInt(math.MaxInt32+1, 10))
+		cfg, err := load(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid := validConfig(t)
+		valid.DBMaxConcurrency = cfg.DBMaxConcurrency
+		if err := valid.Validate(); err == nil || !strings.Contains(err.Error(), settingMaxConcurrency) {
+			t.Fatalf("pool size %d: got %v, want a pool size error", cfg.DBMaxConcurrency, err)
+		}
+	}
 }
 
 // TestEnvironmentUsesTheFlagSyntax reads the algorithms from the environment
@@ -170,6 +195,10 @@ func TestValidateRejectsBadValues(t *testing.T) {
 			func(c *Config) { c.SweeperIdentity = "system:serviceaccount:hyperfleet:Desire_Sweeper" }, settingSweeperIdentity,
 		},
 		"negative concurrency": {func(c *Config) { c.DBMaxConcurrency = -1 }, settingMaxConcurrency},
+		"one connection":       {func(c *Config) { c.DBMaxConcurrency = 1 }, settingMaxConcurrency},
+		"no acquire budget":    {func(c *Config) { c.DBAcquireTimeout = 0 }, "db-acquire-timeout"},
+		"no operation budget":  {func(c *Config) { c.DBOperationTimeout = 0 }, "db-operation-timeout"},
+		"excessive DB budget":  {func(c *Config) { c.DBOperationTimeout = 30 * time.Second }, "db-operation-timeout"},
 	}
 
 	for name, tc := range tests {
@@ -287,5 +316,38 @@ func TestAccessFlagsOverrideTheEnvironment(t *testing.T) {
 	}
 	if cfg.DBMaxConcurrency != 3 {
 		t.Fatalf("DBMaxConcurrency = %d, want 3", cfg.DBMaxConcurrency)
+	}
+}
+
+func TestDatabaseFlagsAndEnvironment(t *testing.T) {
+	setMinimalTestEnv(t)
+	baseline := validConfig(t)
+	t.Setenv(envPartitionClaim, baseline.PartitionClaim)
+	t.Setenv(envWristbandIssuer, baseline.WristbandIssuer)
+	t.Setenv(envWristbandAudience, baseline.WristbandAudience)
+	t.Setenv(envWristbandJWKSURL, baseline.WristbandJWKSURL)
+	t.Setenv(envSweeperIdentity, baseline.SweeperIdentity)
+	t.Setenv("HYPERFLEET_DB_HOST", "db.example")
+	t.Setenv("HYPERFLEET_DB_PORT", "invalid")
+	t.Setenv("HYPERFLEET_DB_NAME", "desire_store")
+	t.Setenv("HYPERFLEET_DB_USER", "desire_store_app")
+	t.Setenv("HYPERFLEET_DB_SSLMODE", "verify-full")
+	t.Setenv("HYPERFLEET_DB_CA_FILE", "/var/run/ca.pem")
+	t.Setenv(envDBOperationTimeout, "2s")
+	t.Setenv(envDBAcquireTimeout, "invalid")
+	c, err := load(t, "--db-port=6543", "--db-max-concurrency=2", "--db-acquire-timeout=300ms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Database{Host: "db.example", Port: 6543, Name: "desire_store",
+		User: "desire_store_app", SSLMode: "verify-full", CAFile: "/var/run/ca.pem"}
+	if c.DB != want {
+		t.Errorf("DB = %+v, want %+v", c.DB, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if c.DBAcquireTimeout != 300*time.Millisecond || c.DBOperationTimeout != 2*time.Second {
+		t.Fatal("database budgets did not respect flag and environment precedence")
 	}
 }

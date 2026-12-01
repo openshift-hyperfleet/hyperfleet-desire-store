@@ -53,11 +53,12 @@ func TestParseDesireID(t *testing.T) {
 		t.Fatalf("parseDesireID() = %+v, want %+v", id, want)
 	}
 
-	clusterScoped, problem := parseDesireID("apply:rbac.authorization.k8s.io:clusterroles::admin", testPartition)
-	if problem != nil || clusterScoped.Namespace != "" || clusterScoped.Name != "admin" {
+	const clusterScopedID = "apply:rbac.authorization.k8s.io:clusterroles::system:controller:x"
+	clusterScoped, problem := parseDesireID(clusterScopedID, testPartition)
+	if problem != nil || clusterScoped.Namespace != "" || clusterScoped.Name != "system:controller:x" {
 		t.Fatalf("cluster-scoped identifier = %+v, %+v", clusterScoped, problem)
 	}
-	if got := services.FormatDesireID(clusterScoped); got != "apply:rbac.authorization.k8s.io:clusterroles::admin" {
+	if got := services.FormatDesireID(clusterScoped); got != clusterScopedID {
 		t.Fatalf("services.FormatDesireID() = %q, want the original identifier", got)
 	}
 }
@@ -70,9 +71,6 @@ func TestInvalidIdentifiers(t *testing.T) {
 		"apply:apps::default:x",
 		"apply:apps:deployments:default:",
 		"apply:apps:deployments:default:..",
-		// The specification allows colons in names, but the shared store's
-		// identity validation rejects them, so the service answers 400.
-		"apply:rbac.authorization.k8s.io:clusterroles::system:controller:x",
 	} {
 		t.Run(id, func(t *testing.T) {
 			res := a.do(t, http.MethodGet, desirePath(id), a.adapter(t), "")
@@ -80,6 +78,13 @@ func TestInvalidIdentifiers(t *testing.T) {
 			assertField(t, res.problem(t), fieldDesireID)
 		})
 	}
+}
+
+func TestGetDesireWithColonName(t *testing.T) {
+	a := newTestAPI(t)
+	path := desirePath("apply:rbac.authorization.k8s.io:clusterroles::system:controller:x")
+	res := a.do(t, http.MethodGet, path, a.adapter(t), "")
+	res.expect(t, http.StatusNotFound, errors.CodeNotFound)
 }
 
 func TestInvalidWriteBodies(t *testing.T) {

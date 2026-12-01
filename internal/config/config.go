@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ const (
 	envWristbandAlgorithms = "HYPERFLEET_WRISTBAND_ALGORITHMS"
 	envSweeperIdentity     = "HYPERFLEET_SWEEPER_IDENTITY"
 	envDBMaxConcurrency    = "HYPERFLEET_DB_MAX_CONCURRENCY"
+	envDBAcquireTimeout    = "HYPERFLEET_DB_ACQUIRE_TIMEOUT"
+	envDBOperationTimeout  = "HYPERFLEET_DB_OPERATION_TIMEOUT"
 )
 
 // Defaults applied when neither a flag nor an environment variable is set.
@@ -97,7 +100,10 @@ type Config struct {
 	SweeperIdentity string
 	// DBMaxConcurrency caps the database connections of this process. The
 	// Postgres store sizes its connection pool with it.
-	DBMaxConcurrency int
+	DBMaxConcurrency   int
+	DBAcquireTimeout   time.Duration
+	DBOperationTimeout time.Duration
+	DB                 Database
 }
 
 // Default returns the documented defaults. The environment and the flags are
@@ -112,6 +118,9 @@ func Default() Config {
 		LogFormat:           defaultLogFormat,
 		LogOutput:           defaultLogOutput,
 		WristbandAlgorithms: []string{defaultWristbandAlgorithm},
+		DB:                  DefaultDatabase(),
+		DBAcquireTimeout:    time.Second,
+		DBOperationTimeout:  5 * time.Second,
 	}
 }
 
@@ -132,6 +141,14 @@ var flagEnv = map[string]string{
 	"wristband-algorithms":   envWristbandAlgorithms,
 	"sweeper-identity":       envSweeperIdentity,
 	"db-max-concurrency":     envDBMaxConcurrency,
+	"db-acquire-timeout":     envDBAcquireTimeout,
+	"db-operation-timeout":   envDBOperationTimeout,
+	"db-host":                "HYPERFLEET_DB_HOST",
+	"db-port":                "HYPERFLEET_DB_PORT",
+	"db-name":                "HYPERFLEET_DB_NAME",
+	"db-user":                "HYPERFLEET_DB_USER",
+	"db-sslmode":             "HYPERFLEET_DB_SSLMODE",
+	"db-ca-file":             "HYPERFLEET_DB_CA_FILE",
 }
 
 // BindFlags registers every setting on flags, using the values already in c as
@@ -166,12 +183,21 @@ func (c *Config) BindFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&c.SweeperIdentity, "sweeper-identity", c.SweeperIdentity,
 		"hf_identity of the centralized sweeper, required")
 	flags.IntVar(&c.DBMaxConcurrency, "db-max-concurrency", c.DBMaxConcurrency,
-		"maximum database connections of this process, required")
+		"maximum PostgreSQL connections per service replica (required, at least 2)")
+	flags.DurationVar(&c.DBAcquireTimeout, "db-acquire-timeout", c.DBAcquireTimeout,
+		"maximum time to acquire a database connection")
+	flags.DurationVar(&c.DBOperationTimeout, "db-operation-timeout", c.DBOperationTimeout,
+		"maximum time for all database work in a request")
+	addEnvHelp(flags)
+	c.DB.BindFlags(flags)
+}
 
-	for name, env := range flagEnv {
-		f := flags.Lookup(name)
-		f.Usage += " (" + env + ")"
-	}
+func addEnvHelp(flags *pflag.FlagSet) {
+	flags.VisitAll(func(f *pflag.Flag) {
+		if env, ok := flagEnv[f.Name]; ok {
+			f.Usage += " (" + env + ")"
+		}
+	})
 }
 
 // ApplyEnv sets every flag that was not given on the command line from its
@@ -236,8 +262,19 @@ func (c Config) validateAccess() error {
 	if err := validateServiceAccount(c.SweeperIdentity); err != nil {
 		return fmt.Errorf("invalid sweeper-identity %q: %w", c.SweeperIdentity, err)
 	}
-	if c.DBMaxConcurrency < 1 {
-		return fmt.Errorf("db-max-concurrency must be at least 1, got %d", c.DBMaxConcurrency)
+	if c.DBMaxConcurrency < 2 || c.DBMaxConcurrency > math.MaxInt32 {
+		return fmt.Errorf("db-max-concurrency must be between 2 and %d, got %d", math.MaxInt32, c.DBMaxConcurrency)
+	}
+	if c.DBAcquireTimeout <= 0 {
+		return errors.New("db-acquire-timeout must be positive")
+	}
+	if c.DBOperationTimeout <= 0 {
+		return errors.New("db-operation-timeout must be positive")
+	}
+	// Leave time for rollback and the response within the HTTP write timeout.
+	const totalDBBudget = 25 * time.Second
+	if c.DBAcquireTimeout > totalDBBudget-c.DBOperationTimeout {
+		return errors.New("db-acquire-timeout and db-operation-timeout must total at most 25s")
 	}
 	return nil
 }

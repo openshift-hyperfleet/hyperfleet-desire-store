@@ -1,28 +1,28 @@
 # Configuration
 
-The `serve` command reads configuration once at startup. Changes require a
-restart; runtime reload is not supported. The `version` command does not require
-service configuration.
+The `serve` and `migrate` commands read configuration once at startup. Changes
+require restarting `serve` or rerunning `migrate`; runtime reload is not
+supported. The `version` command does not require service configuration.
 
 ## Sources and precedence
 
-The scaffold supports command-line flags, environment variables, and built-in
+The service supports command-line flags, environment variables, and built-in
 defaults, in descending order of precedence. Configuration files, remote
-configuration, and a `--config` flag are not implemented in this scaffold.
+configuration, and a `--config` flag are not supported.
 
 An unset or empty environment variable uses the built-in default.
-`serve` reads an environment variable only when its flag is not given. A flag
+Each command reads an environment variable only when its flag is not given. A flag
 therefore also overrides a malformed variable. An environment variable uses the
 syntax of its flag, except `SHUTDOWN_TIMEOUT` (see below).
 
-## Options
+## `serve` options
 
 | Flag | Environment variable | Default | Meaning and validation |
 | --- | --- | --- | --- |
-| `--server-addr` | `HYPERFLEET_SERVER_ADDR` | `:8000` | HTTP data-plane listen address. Must not be empty; an invalid or occupied address fails listener startup. REST v1 routes are not mounted until the Postgres store lands. |
+| `--server-addr` | `HYPERFLEET_SERVER_ADDR` | `:8000` | REST v1 listen address. Must not be empty; an invalid or occupied address fails listener startup. |
 | `--health-addr` | `HYPERFLEET_HEALTH_ADDR` | `:8080` | HTTP listen address for `/healthz` and `/readyz`. Must not be empty; an invalid or occupied address fails listener startup. Port `8080` is the platform default for probes. |
 | `--metrics-addr` | `HYPERFLEET_METRICS_ADDR` | `:9090` | HTTP listen address for `/metrics`. Must not be empty; an invalid or occupied address fails listener startup. Port `9090` is the platform default for metrics. See [metrics.md](metrics.md). |
-| `--shutdown-timeout` | `SHUTDOWN_TIMEOUT` | `20s` | Positive duration bounding graceful shutdown, including in-flight request drain. When it expires, the remaining connections are closed. The pod's `terminationGracePeriodSeconds` must be above the `preStop` sleep plus this value. |
+| `--shutdown-timeout` | `SHUTDOWN_TIMEOUT` | `20s` | Positive duration bounding graceful shutdown, including request drain and database pool cleanup. The pod's `terminationGracePeriodSeconds` must be above the `preStop` sleep plus this value. |
 | `--log-level`, `-l` | `HYPERFLEET_LOG_LEVEL` | `info` | Minimum log severity: `debug`, `info`, `warn`, or `error`. |
 | `--log-format`, `-f` | `HYPERFLEET_LOG_FORMAT` | `json` | Log encoding: `json` or `text`. |
 | `--log-output` | `HYPERFLEET_LOG_OUTPUT` | `stdout` | Log destination: `stdout` or `stderr`. |
@@ -30,10 +30,16 @@ syntax of its flag, except `SHUTDOWN_TIMEOUT` (see below).
 | `--wristband-issuer` | `HYPERFLEET_WRISTBAND_ISSUER` | none, required | `iss` claim every Wristband must carry. |
 | `--wristband-audience` | `HYPERFLEET_WRISTBAND_AUDIENCE` | none, required | `aud` claim every Wristband must carry. |
 | `--wristband-jwks-url` | `HYPERFLEET_WRISTBAND_JWKS_URL` | none, required | Absolute `http` or `https` URL of the key set that signs Wristbands, without user information. |
-| `--wristband-jwks-ca-file` | `HYPERFLEET_WRISTBAND_JWKS_CA_FILE` | none: the system trust store | PEM CA bundle that is trusted in addition to the system trust store when the key set is fetched. The file is read only when the key set is fetched, so a missing file does not fail startup yet. |
+| `--wristband-jwks-ca-file` | `HYPERFLEET_WRISTBAND_JWKS_CA_FILE` | none: the system trust store | PEM CA bundle that is trusted in addition to the system trust store. If supplied, the file must be readable at startup. |
 | `--wristband-algorithms` | `HYPERFLEET_WRISTBAND_ALGORITHMS` | `ES256` | Accepted signing algorithms, separated by commas without spaces, for example `ES256,ES384`. An unknown algorithm and `none` fail startup. |
 | `--sweeper-identity` | `HYPERFLEET_SWEEPER_IDENTITY` | none, required | `hf_identity` of the centralized sweeper, in the form `system:serviceaccount:<namespace>:<name>`. Every other fleet-scoped caller gets the Adapter's permissions. |
-| `--db-max-concurrency` | `HYPERFLEET_DB_MAX_CONCURRENCY` | none, required | Connection pool size for the Postgres store. Must be at least `1`. Not used until the Postgres store lands. |
+| `--db-max-concurrency` | `HYPERFLEET_DB_MAX_CONCURRENCY` | none, required | Maximum PostgreSQL connections per service replica. Must be at least `2`. Size it to fit your database's connection budget across all replicas. Each authenticated caller can use at most one fewer connection than this cap. |
+| `--db-acquire-timeout` | `HYPERFLEET_DB_ACQUIRE_TIMEOUT` | `1s` | Positive duration covering admission and connection checkout. |
+| `--db-operation-timeout` | `HYPERFLEET_DB_OPERATION_TIMEOUT` | `5s` | Positive duration covering all database operations and lock waits for one request. |
+
+The two database timeouts must total at most `25s`. Authentication, validation,
+and database work share the first `25s` of the HTTP response window; the
+remaining `5s` are reserved for rollback and writing the response.
 
 `SHUTDOWN_TIMEOUT` is intentionally unprefixed, following the
 [graceful shutdown standard](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/standards/graceful-shutdown.md).
@@ -43,12 +49,39 @@ The environment accepts both Go duration strings (`20s`, `1h30m`) and bare
 integer seconds (`20`). The `--shutdown-timeout` flag accepts Go duration strings
 and should include a unit, for example `--shutdown-timeout=30s`.
 
+During shutdown, the service reserves up to `2s` (at most one third of the
+configured timeout) for dependency cleanup. If the drain exceeds the remaining
+time, the service closes active HTTP connections before closing the pool.
+
 Malformed durations, non-positive shutdown timeouts, unsupported logging
 values, and missing or invalid required settings fail startup. They are not
 silently ignored.
 
-`serve` validates the Wristband, sweeper, and database settings at startup.
-Nothing uses them until the REST v1 routes are mounted.
+## PostgreSQL connection options for `serve` and `migrate`
+
+| Flag | Environment variable | Default | Meaning and validation |
+| --- | --- | --- | --- |
+| `--db-host` | `HYPERFLEET_DB_HOST` | none, required | One read-write PostgreSQL endpoint (TCP hostname or IP address) covered by the server certificate. Neither a host list nor a Unix socket is supported. |
+| `--db-port` | `HYPERFLEET_DB_PORT` | `5432` | PostgreSQL TCP port, from `1` to `65535`. |
+| `--db-name` | `HYPERFLEET_DB_NAME` | none, required | Must explicitly name `desire_store`. |
+| `--db-user` | `HYPERFLEET_DB_USER` | none, required | The runtime role for `serve` or the provisioned schema owner's login for `migrate`. |
+| `--db-sslmode` | `HYPERFLEET_DB_SSLMODE` | none, required | Must be `verify-full`. |
+| `--db-ca-file` | `HYPERFLEET_DB_CA_FILE` | none, required | Readable PEM certificate authority (CA) bundle supplied by the database owner. |
+| none | `HYPERFLEET_DB_PASSWORD` | none, required | Password for the selected login; supply it through the role's secret, not a flag. |
+
+Both commands require an actual, hostname-verified Transport Layer Security (TLS)
+connection before starting work. PostgreSQL `PG*` variables and password files
+do not supply connection defaults; unset `PGSERVICE` if it is set. After
+replacing the CA bundle, restart `serve` to load it into the connection pool.
+
+Run `migrate` before `serve`. `migrate` applies pending migrations under an
+advisory lock; rerunning the command against the same database is safe. Keep
+the schema owner's credential separate from the service's runtime credential.
+During dependency initialization, `/readyz` returns `503`. The data plane
+starts only after `serve` opens a read-write session, verifies access to the
+migrated table with the runtime credential, and loads the Wristband signing keys.
+The pool requires each new connection to support read-write transactions. Once
+started, probes report process state and do not query PostgreSQL.
 
 ## Example
 
