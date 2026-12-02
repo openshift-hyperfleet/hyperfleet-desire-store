@@ -58,9 +58,19 @@ type sibling struct {
 }
 
 func siblings(ctx context.Context, tx pgx.Tx, id desire.Identity) (map[desire.DesireType]sibling, error) {
+	// The type predicate matches every desire type, so it changes no result.
+	// It lets the planner probe the primary key once per type: without a
+	// condition on type, the index cannot skip that column and the read
+	// degrades to a scan of the partition's rows.
+	types := desire.AllTypes()
+	names := make([]string, len(types))
+	for i, typ := range types {
+		names[i] = string(typ)
+	}
 	rows, err := tx.Query(ctx, `SELECT type, owner, version, CASE WHEN type = 'delete' THEN status END
-		FROM `+table+` WHERE management_cluster = $1 AND "group" = $2 AND resource = $3 AND namespace = $4 AND name = $5`,
-		id.ManagementCluster, id.Group, id.Resource, id.Namespace, []byte(id.Name))
+		FROM `+table+` WHERE management_cluster = $1 AND "group" = $2 AND resource = $3 AND namespace = $4 AND name = $5
+		AND type = ANY($6)`,
+		id.ManagementCluster, id.Group, id.Resource, id.Namespace, []byte(id.Name), names)
 	if err != nil {
 		return nil, err
 	}

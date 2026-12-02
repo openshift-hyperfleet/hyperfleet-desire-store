@@ -83,6 +83,15 @@ migrated table with the runtime credential, and loads the Wristband signing keys
 The pool requires each new connection to support read-write transactions. Once
 started, probes report process state and do not query PostgreSQL.
 
+## Database provisioning
+
+The platform admin provisions the database before either command runs, per [ADR-0026](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/adrs/0026-co-located-service-databases-shared-postgres-isolation.md) and the [co-located databases design](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/docs/co-located-service-databases-postgres-design.md):
+
+- A migration role that owns the `desire_store` schema. `migrate` must run as that role's login: tables created under a different owner leave the runtime role without its default privileges, and `serve` then fails its startup access check.
+- A runtime role with `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tables through `ALTER DEFAULT PRIVILEGES` defined for the migration role. It holds no `CREATE` or `TEMPORARY` privilege.
+
+The executable reference for these grants is [`test/integration/roles.sql`](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/test/integration/roles.sql), which the integration suite applies to its ephemeral PostgreSQL.
+
 ## Example
 
 ```bash
