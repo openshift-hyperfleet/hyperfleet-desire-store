@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -322,9 +323,14 @@ func TestNewValidatorRejectsAPlaintextRedirectOffLoopback(t *testing.T) {
 	}))
 	t.Cleanup(offLoopback.Close)
 	opts.JWKSURL = offLoopback.URL
-	if v, err := auth.NewValidator(context.Background(), opts); err == nil {
-		v.Close()
+	_, err := auth.NewValidator(context.Background(), opts)
+	if err == nil {
 		t.Fatal("NewValidator() followed a redirect to plaintext http off the loopback")
+	}
+	// A DNS failure on the off-loopback host would also fail the fetch, so
+	// pin the redirect policy as the cause.
+	if !strings.Contains(err.Error(), "redirect would fetch the Wristband key set over http") {
+		t.Fatalf("NewValidator() error = %v, want the redirect policy to stop the fetch", err)
 	}
 
 	hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
