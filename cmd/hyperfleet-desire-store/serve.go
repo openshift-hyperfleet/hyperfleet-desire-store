@@ -65,11 +65,11 @@ func serve(ctx context.Context, cfg config.Config) error {
 		func(startupCtx context.Context) (http.Handler, func(), error) {
 			pool, openErr := database.OpenPool(startupCtx, cfg.DB, cfg.DBMaxConcurrency)
 			if openErr != nil {
-				return nil, nil, openErr
+				return nil, nil, fmt.Errorf("opening the runtime database pool: %w", openErr)
 			}
 			api, closeValidator, apiErr := server.NewAPI(startupCtx, cfg, pool, m, logger)
 			if apiErr != nil {
-				return nil, pool.Close, apiErr
+				return nil, pool.Close, fmt.Errorf("constructing the REST API: %w", apiErr)
 			}
 			return api, func() {
 				closeValidator()

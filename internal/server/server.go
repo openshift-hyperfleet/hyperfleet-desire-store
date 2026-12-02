@@ -109,10 +109,10 @@ func (s *Server) RunWithStartup(ctx context.Context,
 	initialize func(context.Context) (http.Handler, func(), error),
 ) error {
 	failures := make(chan error, 3)
-	if err := s.listen("health", s.health, failures); err != nil {
+	if err := s.listen(ctx, "health", s.health, failures); err != nil {
 		return err
 	}
-	if err := s.listen("metrics", s.metrics, failures); err != nil {
+	if err := s.listen(ctx, "metrics", s.metrics, failures); err != nil {
 		return errors.Join(err, s.shutdown(nil))
 	}
 
@@ -141,10 +141,18 @@ func (s *Server) RunWithStartup(ctx context.Context,
 	if result.err != nil {
 		return errors.Join(result.err, s.shutdown(result.close))
 	}
+	// A listener may have failed while initialization ran. Check before
+	// binding the API listener, so readiness never turns true with a
+	// failure already queued.
+	select {
+	case err := <-failures:
+		return errors.Join(err, s.shutdown(result.close))
+	default:
+	}
 	s.api.Handler = limitRequestWork(result.api, writeTimeout, responseReserve)
 	if s.opts.APIListener != nil {
 		serveListener("api", s.api, s.opts.APIListener, failures)
-	} else if err := s.listen("api", s.api, failures); err != nil {
+	} else if err := s.listen(ctx, "api", s.api, failures); err != nil {
 		return errors.Join(err, s.shutdown(result.close))
 	}
 
@@ -272,10 +280,11 @@ func (s *Server) healthHandler() http.Handler {
 	return mux
 }
 
-// listen serves one listener and reports a failure on errs. A listener that
-// stops because of Shutdown is not a failure.
-func (s *Server) listen(name string, srv *http.Server, errs chan<- error) error {
-	listener, err := net.Listen("tcp", srv.Addr)
+// listen serves one listener and reports a failure on errs. Binding uses the
+// run context, so a stalled hostname lookup cannot outwait a shutdown signal.
+// A listener that stops because of Shutdown is not a failure.
+func (s *Server) listen(ctx context.Context, name string, srv *http.Server, errs chan<- error) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", srv.Addr)
 	if err != nil {
 		return fmt.Errorf("%s listener: %w", name, err)
 	}

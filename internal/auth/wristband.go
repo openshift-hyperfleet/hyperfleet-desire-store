@@ -262,8 +262,23 @@ func (v *Validator) callerFromClaims(claims jwt.MapClaims) (Caller, error) {
 }
 
 func jwksClient(caFile string) (*http.Client, error) {
+	// A redirect can point anywhere the responding server chooses, so keep
+	// every key-set fetch on the transport the configured URL was validated
+	// for and bound the chain.
+	client := &http.Client{
+		Timeout: jwksHTTPTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if req.URL.Scheme != "https" && !loopbackHost(req.URL.Hostname()) {
+				return fmt.Errorf("redirect would fetch the Wristband key set over %s", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
 	if caFile == "" {
-		return &http.Client{Timeout: jwksHTTPTimeout}, nil
+		return client, nil
 	}
 	pem, err := os.ReadFile(filepath.Clean(caFile))
 	if err != nil {
@@ -276,10 +291,8 @@ func jwksClient(caFile string) (*http.Client, error) {
 	if !pool.AppendCertsFromPEM(pem) {
 		return nil, fmt.Errorf("wristband-jwks-ca-file %q holds no PEM certificate", caFile)
 	}
-	return &http.Client{
-		Timeout: jwksHTTPTimeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-		},
-	}, nil
+	client.Transport = &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	}
+	return client, nil
 }

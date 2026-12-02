@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -49,6 +50,12 @@ func (o Options) Validate() error {
 	if (jwksURL.Scheme != "https" && jwksURL.Scheme != "http") || jwksURL.Host == "" {
 		return fmt.Errorf("invalid wristband-jwks-url: must be an absolute http or https URL")
 	}
+	// The key set verifies Wristband signatures, so an attacker who can
+	// intercept it can forge any caller. Plaintext http is confined to the
+	// loopback interface, where local development and test fixtures run.
+	if jwksURL.Scheme == "http" && !loopbackHost(jwksURL.Hostname()) {
+		return fmt.Errorf("invalid wristband-jwks-url: http is allowed only on a loopback host; use https")
+	}
 	if jwksURL.User != nil {
 		return fmt.Errorf("invalid wristband-jwks-url: must not carry user information")
 	}
@@ -64,4 +71,14 @@ func (o Options) Validate() error {
 		}
 	}
 	return nil
+}
+
+// loopbackHost reports whether host names the machine itself, the only host
+// allowed to serve the key set over plaintext http.
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

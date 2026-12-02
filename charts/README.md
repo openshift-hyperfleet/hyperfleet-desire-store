@@ -25,6 +25,17 @@ helm install hyperfleet-desire-store ./charts \
   --set config.wristband.jwksUrl=<url>
 ```
 
+The service also requires its PostgreSQL settings, which the chart does not
+render yet. Before the release can serve: run `migrate` with the schema
+owner's login against the target database, supply the runtime connection
+through `extraEnv` (`HYPERFLEET_DB_HOST`, `HYPERFLEET_DB_PORT`,
+`HYPERFLEET_DB_NAME`, `HYPERFLEET_DB_USER`, `HYPERFLEET_DB_SSLMODE`,
+`HYPERFLEET_DB_CA_FILE`) and `HYPERFLEET_DB_PASSWORD` through `extraEnvFrom`
+from a Secret, and mount the CA bundle into the container with
+`extraVolumes` and `extraVolumeMounts`. Every setting and
+the `migrate` command are documented in
+[docs/config.md](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/docs/config.md).
+
 ## Maintainers
 
 | Name | Email | Url |

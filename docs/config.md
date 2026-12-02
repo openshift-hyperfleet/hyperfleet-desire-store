@@ -29,7 +29,7 @@ syntax of its flag, except `SHUTDOWN_TIMEOUT` (see below).
 | `--partition-claim` | `HYPERFLEET_PARTITION_CLAIM` | none, required | Wristband claim that carries the caller's partition. |
 | `--wristband-issuer` | `HYPERFLEET_WRISTBAND_ISSUER` | none, required | `iss` claim every Wristband must carry. |
 | `--wristband-audience` | `HYPERFLEET_WRISTBAND_AUDIENCE` | none, required | `aud` claim every Wristband must carry. |
-| `--wristband-jwks-url` | `HYPERFLEET_WRISTBAND_JWKS_URL` | none, required | Absolute `http` or `https` URL of the key set that signs Wristbands, without user information. |
+| `--wristband-jwks-url` | `HYPERFLEET_WRISTBAND_JWKS_URL` | none, required | Absolute `https` URL of the key set that signs Wristbands, without user information. `http` is accepted only on a loopback host, for local development and tests. |
 | `--wristband-jwks-ca-file` | `HYPERFLEET_WRISTBAND_JWKS_CA_FILE` | none: the system trust store | PEM CA bundle that is trusted in addition to the system trust store. If supplied, the file must be readable at startup. |
 | `--wristband-algorithms` | `HYPERFLEET_WRISTBAND_ALGORITHMS` | `ES256` | Accepted signing algorithms, separated by commas without spaces, for example `ES256,ES384`. An unknown algorithm and `none` fail startup. |
 | `--sweeper-identity` | `HYPERFLEET_SWEEPER_IDENTITY` | none, required | `hf_identity` of the centralized sweeper, in the form `system:serviceaccount:<namespace>:<name>`. Every other fleet-scoped caller gets the Adapter's permissions. |

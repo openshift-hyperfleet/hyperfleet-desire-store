@@ -34,7 +34,7 @@ const (
 func Dial(ctx context.Context, opts config.Database) (*pgx.Conn, error) {
 	cfg, err := connectionConfig(opts)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("building the migration connection: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
@@ -62,7 +62,7 @@ func OpenPool(ctx context.Context, opts config.Database, maxConns int) (*pgxpool
 	}
 	cfg, err := connectionConfig(opts)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("building the runtime connection pool: %w", err)
 	}
 	cfg.ConnConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
 	cfg.MaxConns = int32(maxConns)
@@ -74,7 +74,7 @@ func OpenPool(ctx context.Context, opts config.Database, maxConns int) (*pgxpool
 	}
 	if err := checkRuntimeAccess(ctx, pool); err != nil {
 		pool.Close()
-		return nil, err
+		return nil, fmt.Errorf("verifying runtime database access: %w", err)
 	}
 	return pool, nil
 }
@@ -143,17 +143,27 @@ func connectionConfig(opts config.Database) (*pgxpool.Config, error) {
 		return nil, errors.New("invalid PostgreSQL connection settings; check db-ca-file is a readable PEM CA bundle")
 	}
 	c := cfg.ConnConfig
-	if network, _ := pgconn.NetworkAddress(c.Host, c.Port); network != "tcp" ||
-		c.Host != opts.Host || c.Port != opts.Port || c.Database != dbName || c.User != opts.User ||
-		len(c.Fallbacks) != 0 || c.TLSConfig == nil || c.TLSConfig.InsecureSkipVerify ||
-		c.TLSConfig.RootCAs == nil || c.TLSConfig.ServerName != opts.Host {
-		return nil, errors.New("PostgreSQL requires a single verified TLS connection without fallbacks")
+	if err := verifyParsedConnection(c, opts); err != nil {
+		return nil, err
 	}
 	// Ignore inherited startup parameters (notably PGOPTIONS, which could
 	// change the search path). Do not embed the password in pgx's stored DSN.
 	c.RuntimeParams = map[string]string{"application_name": "hyperfleet-desire-store"}
 	c.Password = password
 	return cfg, nil
+}
+
+// verifyParsedConnection holds the parsed connection to the service's
+// transport requirements: one TCP endpoint with the requested settings,
+// verified TLS, and no fallbacks.
+func verifyParsedConnection(c *pgx.ConnConfig, opts config.Database) error {
+	if network, _ := pgconn.NetworkAddress(c.Host, c.Port); network != "tcp" ||
+		c.Host != opts.Host || c.Port != opts.Port || c.Database != dbName || c.User != opts.User ||
+		len(c.Fallbacks) != 0 || c.TLSConfig == nil || c.TLSConfig.InsecureSkipVerify ||
+		c.TLSConfig.RootCAs == nil || c.TLSConfig.ServerName != opts.Host {
+		return errors.New("PostgreSQL requires a single verified TLS connection without fallbacks")
+	}
+	return nil
 }
 
 func validateConnectionOptions(opts config.Database) error {

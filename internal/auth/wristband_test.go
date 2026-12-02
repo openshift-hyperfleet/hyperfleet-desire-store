@@ -311,6 +311,34 @@ func TestNewValidatorFailsOnAnEmptyKeySet(t *testing.T) {
 	}
 }
 
+// The key-set fetch must stay on the transport the configured URL was
+// validated for: a redirect cannot move it to plaintext off the loopback.
+func TestNewValidatorRejectsAPlaintextRedirectOffLoopback(t *testing.T) {
+	signer := authtest.NewSigner(t)
+	opts := signer.Options()
+
+	offLoopback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://key-set.example.invalid/keys", http.StatusFound)
+	}))
+	t.Cleanup(offLoopback.Close)
+	opts.JWKSURL = offLoopback.URL
+	if v, err := auth.NewValidator(context.Background(), opts); err == nil {
+		v.Close()
+		t.Fatal("NewValidator() followed a redirect to plaintext http off the loopback")
+	}
+
+	hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, signer.URL(), http.StatusFound)
+	}))
+	t.Cleanup(hop.Close)
+	opts.JWKSURL = hop.URL
+	v, err := auth.NewValidator(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("NewValidator() error on a redirect that stays on the loopback: %v", err)
+	}
+	v.Close()
+}
+
 // TestCanceledRequestLeavesTheSharedLookupRunning cancels the request that
 // started a shared key lookup while another request waits for it. The waiting
 // request must still pass.

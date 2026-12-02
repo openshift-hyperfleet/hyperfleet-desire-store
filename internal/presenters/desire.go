@@ -70,7 +70,9 @@ func PresentList(page services.Page) (openapi.DesireList, error) {
 
 // EncodeCursor turns a pagination key into the opaque next_cursor value: the
 // key as a JSON array, base64url-encoded so the cursor is safe in a query
-// string whatever characters a name holds.
+// string. A name the API stores is valid UTF-8 (the contract's desire-id
+// pattern rejects every percent-encoded byte), so JSON encoding loses no
+// stored name.
 func EncodeCursor(key services.ListKey) (string, error) {
 	data, err := json.Marshal(key)
 	if err != nil {

@@ -182,6 +182,9 @@ func TestValidateRejectsBadValues(t *testing.T) {
 		"JWKS URL with credentials": {
 			func(c *Config) { c.WristbandJWKSURL = "https://user:secret@issuer.example/certs" }, settingJWKSURL,
 		},
+		"plaintext JWKS URL off loopback": {
+			func(c *Config) { c.WristbandJWKSURL = "http://issuer.example/certs" }, settingJWKSURL,
+		},
 		"no algorithms":     {func(c *Config) { c.WristbandAlgorithms = nil }, settingAlgorithms},
 		"unknown algorithm": {func(c *Config) { c.WristbandAlgorithms = []string{"XS999"} }, settingAlgorithms},
 		"none algorithm":    {func(c *Config) { c.WristbandAlgorithms = []string{"none"} }, settingAlgorithms},

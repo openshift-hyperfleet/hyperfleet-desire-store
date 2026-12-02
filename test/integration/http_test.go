@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -109,7 +110,10 @@ func TestMountedREST(t *testing.T) {
 	do := func(method, path, token, body string) *httptest.ResponseRecorder {
 		return a.do(t.Context(), method, path, token, body)
 	}
-	get := func(path string) map[string]any { return expect(t, do("GET", path, adapterToken, ""), 200, "") }
+	get := func(path string) map[string]any {
+		t.Helper()
+		return expect(t, do("GET", path, adapterToken, ""), 200, "")
+	}
 	expect(t, do("GET", strings.Replace(base, partition, "mc-other", 1), applierToken, ""), 403, "HYPERFLEET-AUZ-002")
 	expect(t, do("PUT", apply, adapterToken, applyBody("demo")), 201, "")
 	before := get(apply)
@@ -267,7 +271,16 @@ func startBlockedWrites(t *testing.T, f fixture, a testAPI, writes ...capacityWr
 	observer := f.connect(t, "postgres", adminPassword)
 	lock, err := owner.Begin(ctx)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+	t.Cleanup(func() {
+		// Bounded and independent of test cancellation, so the fixture lock
+		// still rolls back when the test context is already gone. A subtest
+		// that rolled back itself reports ErrTxClosed; anything else is real.
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if rollbackErr := lock.Rollback(rollbackCtx); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			t.Errorf("fixture rollback failed: %v", rollbackErr)
+		}
+	})
 	const lockRows = `SELECT name FROM desire_store.desires WHERE name = ANY($1::bytea[]) FOR UPDATE`
 	_, err = lock.Exec(ctx, lockRows, names)
 	require.NoError(t, err)
@@ -368,8 +381,14 @@ func TestDatabaseRequestBudgets(t *testing.T) {
 			if tc.trace.first == 1 {
 				token := a.token(t, auth.ClassFleetScoped, adapter, partition)
 				expect(t, a.do(t.Context(), "GET", base+"?type=apply", token, ""), 200, "")
+				afterControl := tc.trace.selects
 				start = time.Now()
 				expect(t, a.do(t.Context(), "GET", base, token, ""), 503, unavailable)
+				// The 503 must come from the shared deadline running out
+				// during a later type query, not from an early checkout
+				// failure, which would issue no query at all.
+				require.GreaterOrEqual(t, tc.trace.selects-afterControl, 2,
+					"the unfiltered list must reach a later type query before its deadline")
 			} else {
 				token := a.token(t, auth.ClassRemoteApplier, applier, partition)
 				response := a.do(t.Context(), "PUT", path+"/status", token, `{"version":2,"status":{}}`)

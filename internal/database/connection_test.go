@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +47,18 @@ func TestConnectionConfigUsesOnlyExplicitSettings(t *testing.T) {
 		c.SSLNegotiation != "postgres" {
 		t.Fatal("inherited startup parameters remain in the driver config")
 	}
-	if strings.Contains(c.ConnString(), password) {
+	// The stored DSN must not carry the password even in URL-encoded form:
+	// parse it and check the decoded fields, not just the raw substring.
+	stored, err := url.Parse(c.ConnString())
+	if err != nil {
+		t.Fatalf("driver connection string does not parse as a URL: %v", err)
+	}
+	if stored.User != nil {
+		if pass, ok := stored.User.Password(); ok && strings.Contains(pass, password) {
+			t.Fatal("password was retained in the driver's connection string user information")
+		}
+	}
+	if strings.Contains(stored.Query().Get("password"), password) {
 		t.Fatal("password was retained in the driver's connection string")
 	}
 }
