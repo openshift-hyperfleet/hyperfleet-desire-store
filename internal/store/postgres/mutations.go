@@ -58,8 +58,8 @@ type sibling struct {
 }
 
 func siblings(ctx context.Context, tx pgx.Tx, id desire.Identity) (_ map[desire.DesireType]sibling, retErr error) {
-	ctx, span := startDBSpan(ctx, opSelect)
-	defer func() { finishDBSpan(span, retErr) }()
+	ctx, span := startSpan(ctx, opSelect)
+	defer func() { endSpan(span, retErr) }()
 
 	// The type predicate matches every desire type, so it changes no result.
 	// It lets the planner probe the primary key once per type: without a
@@ -145,8 +145,8 @@ func checkSiblingOwners(ctx context.Context, r record, existing map[desire.Desir
 }
 
 func insertRecord(ctx context.Context, tx pgx.Tx, r record) (retErr error) {
-	ctx, span := startDBSpan(ctx, opInsert)
-	defer func() { finishDBSpan(span, retErr) }()
+	ctx, span := startSpan(ctx, opInsert)
+	defer func() { endSpan(span, retErr) }()
 
 	var target []byte
 	if r.id.Type == desire.TypeRead {
@@ -163,8 +163,8 @@ func insertRecord(ctx context.Context, tx pgx.Tx, r record) (retErr error) {
 }
 
 func deleteAtVersion(ctx context.Context, tx pgx.Tx, id desire.Identity, version int64) (retErr error) {
-	ctx, span := startDBSpan(ctx, opDelete)
-	defer func() { finishDBSpan(span, retErr) }()
+	ctx, span := startSpan(ctx, opDelete)
+	defer func() { endSpan(span, retErr) }()
 
 	const query = `DELETE FROM ` + table + ` WHERE ` + identityFilter + ` AND version = $7`
 	n, err := tx.Exec(ctx, query, append(argsFor(id), version)...)
@@ -210,9 +210,9 @@ func (s *Store) delete(ctx context.Context, id desire.Identity, typ desire.Desir
 		var currentVersion int64
 		var currentOwner []byte
 		const query = `SELECT version, owner FROM ` + table + ` WHERE ` + identityFilter
-		selectCtx, span := startDBSpan(ctx, opSelect)
+		selectCtx, span := startSpan(ctx, opSelect)
 		err := tx.QueryRow(selectCtx, query, argsFor(id)...).Scan(&currentVersion, &currentOwner)
-		finishDBSpan(span, err)
+		endSpan(span, err)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return desire.ErrNotFound
@@ -256,13 +256,13 @@ func (s *Store) UpdateApplyDesireSpec(ctx context.Context, id desire.Identity, s
 			r.generation++
 		}
 		args := append(argsFor(id), version, []byte(spec.KubeContent), r.generation)
-		updateCtx, span := startDBSpan(ctx, opUpdate)
+		updateCtx, span := startSpan(ctx, opUpdate)
 		n, err := tx.Exec(updateCtx, `UPDATE `+table+` SET apply_kube_content = $8, generation = $9, version = version + 1
 			WHERE `+identityFilter+` AND version = $7`, args...)
 		if err == nil && n.RowsAffected() != 1 {
 			err = desire.ErrAborted
 		}
-		finishDBSpan(span, err)
+		endSpan(span, err)
 		if err != nil {
 			return err
 		}
@@ -325,7 +325,7 @@ func (s *Store) updateStatus(ctx context.Context, id desire.Identity, typ desire
 			query = `UPDATE ` + table + ` SET status = $7, version = version + 1 WHERE ` + identityFilter + ` AND version = $8`
 			args = append(argsFor(id), doc, *version)
 		}
-		updateCtx, span := startDBSpan(ctx, opUpdate)
+		updateCtx, span := startSpan(ctx, opUpdate)
 		n, err := tx.Exec(updateCtx, query, args...)
 		if err == nil && n.RowsAffected() != 1 {
 			if version != nil {
@@ -334,7 +334,7 @@ func (s *Store) updateStatus(ctx context.Context, id desire.Identity, typ desire
 				err = desire.ErrNotFound
 			}
 		}
-		finishDBSpan(span, err)
+		endSpan(span, err)
 		if err != nil {
 			return err
 		}

@@ -16,8 +16,8 @@ func (s *Store) ListReferences(ctx context.Context, partition string, typ desire
 	if count <= 0 || !fitsText(partition) {
 		return nil, nil
 	}
-	ctx, span := startDBSpan(ctx, opSelect)
-	defer func() { finishDBSpan(span, retErr) }()
+	ctx, span := startSpan(ctx, opSelect)
+	defer func() { endSpan(span, retErr) }()
 	const selectRefs = `SELECT "group", resource, namespace, name, version, target_version
 		FROM ` + table + ` WHERE management_cluster = $1 AND type = $2`
 	const orderRefs = ` ORDER BY "group", resource, namespace, name LIMIT $3`

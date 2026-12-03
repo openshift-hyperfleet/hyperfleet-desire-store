@@ -43,6 +43,7 @@ func testServeConfig(shutdownTimeout time.Duration) config.Config {
 
 func resetServeOTelGlobals(t *testing.T) {
 	t.Helper()
+	oteltest.ClearEnv(t)
 	prevTP := otel.GetTracerProvider()
 	prevProp := otel.GetTextMapPropagator()
 	t.Cleanup(func() {
@@ -68,7 +69,7 @@ func TestServeWith_FlushesQueuedSpansOverOTLPOnShutdown(t *testing.T) {
 		done <- serveWith(ctx, testServeConfig(2*time.Second), func(
 			context.Context, config.Config, *metrics.Metrics, *slog.Logger,
 		) (http.Handler, func(), error) {
-			_, span := otel.Tracer("test").Start(context.Background(), "serve-queued-span")
+			_, span := otel.Tracer("test").Start(t.Context(), "serve-queued-span")
 			span.End()
 			close(ready)
 			return http.NewServeMux(), func() {}, nil
@@ -79,6 +80,38 @@ func TestServeWith_FlushesQueuedSpansOverOTLPOnShutdown(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 	assert.Contains(t, receiver.SpanNames(), "serve-queued-span")
+}
+
+func TestServeWith_TracingDisabledExportsNoSpans(t *testing.T) {
+	resetServeOTelGlobals(t)
+	prevLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	endpoint, receiver := oteltest.StartHTTPServer(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
+	cfg := testServeConfig(2 * time.Second)
+	cfg.TracingEnabled = false
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		done <- serveWith(ctx, cfg, func(
+			context.Context, config.Config, *metrics.Metrics, *slog.Logger,
+		) (http.Handler, func(), error) {
+			_, span := otel.Tracer("test").Start(t.Context(), "disabled-span")
+			span.End()
+			close(ready)
+			return http.NewServeMux(), func() {}, nil
+		})
+	}()
+
+	<-ready
+	cancel()
+	require.NoError(t, <-done)
+	assert.Empty(t, receiver.SpanNames())
 }
 
 func TestServeWith_ExhaustedShutdownBudgetBoundsFlushAndSkipsDefer(t *testing.T) {
@@ -123,8 +156,7 @@ func TestServeWith_ExhaustedShutdownBudgetBoundsFlushAndSkipsDefer(t *testing.T)
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan struct{})
 	releaseCleanup := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseCleanup) }) }
+	release := sync.OnceFunc(func() { close(releaseCleanup) })
 	t.Cleanup(release)
 	cleanupEntered := make(chan struct{})
 	done := make(chan error, 1)
@@ -133,7 +165,7 @@ func TestServeWith_ExhaustedShutdownBudgetBoundsFlushAndSkipsDefer(t *testing.T)
 		done <- serveWith(ctx, testServeConfig(shutdownTimeout), func(
 			context.Context, config.Config, *metrics.Metrics, *slog.Logger,
 		) (http.Handler, func(), error) {
-			_, span := otel.Tracer("test").Start(context.Background(), "exhausted-budget-span")
+			_, span := otel.Tracer("test").Start(t.Context(), "exhausted-budget-span")
 			span.End()
 			close(ready)
 			return http.NewServeMux(), func() {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const traceparentHeader = "traceparent"
@@ -74,12 +76,11 @@ func decodeTracedLogs(t *testing.T, buf *bytes.Buffer) []tracedLogRecord {
 }
 
 func spanAttr(span tracetest.SpanStub, key attribute.Key) (string, bool) {
-	for _, kv := range span.Attributes {
-		if kv.Key == key {
-			return kv.Value.AsString(), true
-		}
+	i := slices.IndexFunc(span.Attributes, func(kv attribute.KeyValue) bool { return kv.Key == key })
+	if i < 0 {
+		return "", false
 	}
-	return "", false
+	return span.Attributes[i].Value.AsString(), true
 }
 
 func TestTraceRequests_AllRoutesAndRejections(t *testing.T) {
@@ -256,6 +257,29 @@ func TestTraceRequests_CorrelationWithTraceparent(t *testing.T) {
 	for _, rec := range records {
 		assert.Equal(t, incomingTraceID, rec.TraceID)
 		assert.Equal(t, sc.SpanID().String(), rec.SpanID)
+	}
+}
+
+func TestTraceRequests_TracingDisabledKeepsIncomingTraceID(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTracerProvider(noop.NewTracerProvider())
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+	logBuf := &bytes.Buffer{}
+	a := newTracedTestAPI(t, logBuf)
+
+	const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	res := a.do(t, http.MethodGet, desirePath(applyID), a.adapter(t), "", [2]string{traceparentHeader, traceparent})
+	assert.Equal(t, incomingTraceID, res.problem(t).TraceID)
+
+	records := decodeTracedLogs(t, logBuf)
+	require.NotEmpty(t, records)
+	for _, rec := range records {
+		assert.Equal(t, incomingTraceID, rec.TraceID)
 	}
 }
 

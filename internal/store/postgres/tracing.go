@@ -24,7 +24,7 @@ const (
 	opDelete = "DELETE"
 )
 
-func startDBSpan(ctx context.Context, op string) (context.Context, trace.Span) {
+func startSpan(ctx context.Context, op string) (context.Context, trace.Span) {
 	ctx, span := otel.Tracer(tracerName).Start(
 		ctx,
 		op+" "+dbCollection,
@@ -42,7 +42,7 @@ func startDBSpan(ctx context.Context, op string) (context.Context, trace.Span) {
 	return ctx, span
 }
 
-func finishDBSpan(span trace.Span, err error) {
+func endSpan(span trace.Span, err error) {
 	if err != nil && !errors.Is(err, desire.ErrNotFound) && !errors.Is(err, pgx.ErrNoRows) {
 		safeErr := storeError(err)
 		span.RecordError(safeErr)

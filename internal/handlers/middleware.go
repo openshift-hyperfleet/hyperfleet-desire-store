@@ -14,10 +14,8 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/errors"
 )
 
-// traceRequests starts an OpenTelemetry server span for every data-plane
-// request. The span name uses the matched ServeMux route pattern, never the
-// raw path. When the span context is valid, the request context gets the
-// trace_id (for logs and problem bodies) and the span_id (for logs).
+// traceRequests starts a server span named after the matched route and puts
+// its trace_id and span_id on the request context.
 func traceRequests(mux *http.ServeMux, next http.Handler) http.Handler {
 	enriched := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
