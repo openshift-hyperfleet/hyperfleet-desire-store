@@ -51,8 +51,7 @@ func (w *statusRecorder) Write(b []byte) (int, error) {
 
 func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// matchedRoute resolves the registered ServeMux route pattern for r without
-// relying on r.Pattern (which is unset before mux.ServeHTTP runs).
+// matchedRoute returns the path of the ServeMux pattern that matches r.
 func matchedRoute(mux *http.ServeMux, r *http.Request) (string, bool) {
 	_, pattern := mux.Handler(r)
 	if pattern == "" {
@@ -64,8 +63,7 @@ func matchedRoute(mux *http.ServeMux, r *http.Request) (string, bool) {
 	return pattern, true
 }
 
-// sanitizedMethod returns method when it is a standard HTTP method, or "" for
-// unknown/custom methods so callers can map them to a bounded fallback.
+// sanitizedMethod returns method if it is a standard HTTP method, or "".
 func sanitizedMethod(method string) string {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,

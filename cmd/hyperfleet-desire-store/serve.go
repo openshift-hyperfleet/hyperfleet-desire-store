@@ -90,7 +90,7 @@ func serveWith(ctx context.Context, cfg config.Config, initAPI apiInitFunc) erro
 	}
 	return server.New(nil, m.Handler(), opts, logger).RunWithStartup(shutdownCtx,
 		func(startupCtx context.Context) (http.Handler, func(context.Context), error) {
-			tp, traceErr := telemetry.InitTraceProvider(startupCtx, componentName, version)
+			tp, traceErr := telemetry.InitTraceProvider(startupCtx, cfg.TracingEnabled, componentName, version)
 			if traceErr != nil {
 				logger.WarnContext(startupCtx, "initializing OpenTelemetry tracer provider", "error", traceErr)
 			}

@@ -65,8 +65,8 @@ func validLookup(id desire.Identity, typ desire.DesireType) bool {
 func selectRecord(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, id desire.Identity) (_ record, retErr error) {
-	ctx, span := startDBSpan(ctx, opSelect)
-	defer func() { finishDBSpan(span, retErr) }()
+	ctx, span := startSpan(ctx, opSelect)
+	defer func() { endSpan(span, retErr) }()
 
 	r, err := scanRecord(db.QueryRow(ctx, `SELECT `+columns+` FROM `+table+` WHERE `+identityFilter, argsFor(id)...))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -104,8 +104,8 @@ func list[T any](ctx context.Context, db dbConn, partition string, typ desire.De
 	if !fitsText(partition) {
 		return out, nil
 	}
-	ctx, span := startDBSpan(ctx, opSelect)
-	defer func() { finishDBSpan(span, retErr) }()
+	ctx, span := startSpan(ctx, opSelect)
+	defer func() { endSpan(span, retErr) }()
 
 	const query = `SELECT ` + columns + ` FROM ` + table + ` WHERE management_cluster = $1 AND type = $2`
 	rows, err := db.Query(ctx, query, partition, string(typ))
@@ -217,9 +217,9 @@ func (s *Store) DeleteByPrefix(ctx context.Context, partition string, sel desire
 		}
 	}
 	return s.transaction(ctx, desire.Identity{ManagementCluster: partition}, true, func(tx pgx.Tx) error {
-		spanCtx, span := startDBSpan(ctx, opDelete)
+		spanCtx, span := startSpan(ctx, opDelete)
 		_, err := tx.Exec(spanCtx, query, args...)
-		finishDBSpan(span, err)
+		endSpan(span, err)
 		return err
 	})
 }

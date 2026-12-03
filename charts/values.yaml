@@ -242,7 +242,7 @@ monitoring:
     enabled: false
   # -- OpenTelemetry distributed tracing configuration
   tracing:
-    # -- Enable OpenTelemetry trace export via OTEL_* environment variables. Also sets `OTEL_RESOURCE_ATTRIBUTES` to `k8s.namespace.name=<release namespace>`
+    # -- Enable OpenTelemetry tracing (`HYPERFLEET_TRACING_ENABLED`) and trace export via OTEL_* environment variables. Also sets `OTEL_RESOURCE_ATTRIBUTES` to `k8s.namespace.name=<release namespace>`
     enabled: false
     # -- Service name reported in exported spans (`OTEL_SERVICE_NAME`)
     serviceName: "hyperfleet-desire-store"

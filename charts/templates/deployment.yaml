@@ -63,6 +63,8 @@ spec:
                   name: {{ include "hyperfleet-desire-store.fullname" . }}
                   key: SHUTDOWN_TIMEOUT
             {{- with .Values.monitoring.tracing }}
+            - name: HYPERFLEET_TRACING_ENABLED
+              value: {{ .enabled | quote }}
             {{- if .enabled }}
             - name: OTEL_SERVICE_NAME
               value: {{ trim (toString .serviceName) | quote }}

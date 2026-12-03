@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -193,33 +194,30 @@ func fmtApplyUpdate(body string, version int64) string {
 
 func findServerSpan(t *testing.T, spans tracetest.SpanStubs, wantName string) tracetest.SpanStub {
 	t.Helper()
-	for _, s := range spans {
-		if s.SpanKind == trace.SpanKindServer && s.Name == wantName {
-			return s
-		}
+	i := slices.IndexFunc(spans, func(s tracetest.SpanStub) bool {
+		return s.SpanKind == trace.SpanKindServer && s.Name == wantName
+	})
+	if i < 0 {
+		t.Fatalf("server span %q not found in %d spans", wantName, len(spans))
 	}
-	t.Fatalf("server span %q not found in %d spans", wantName, len(spans))
-	return tracetest.SpanStub{}
+	return spans[i]
 }
 
 func assertChildDBSpan(t *testing.T, spans tracetest.SpanStubs, parent trace.SpanContext, wantOp string) {
 	t.Helper()
 	wantName := wantOp + " desires"
-	for _, s := range spans {
-		if s.SpanKind != trace.SpanKindClient || s.Name != wantName {
-			continue
-		}
-		if s.SpanContext.TraceID() != parent.TraceID() || s.Parent.SpanID() != parent.SpanID() {
-			continue
-		}
-		attrs := make(map[attribute.Key]string)
-		for _, kv := range s.Attributes {
-			attrs[kv.Key] = kv.Value.AsString()
-		}
-		assert.Equal(t, "postgresql", attrs["db.system"])
-		assert.Equal(t, wantOp, attrs[semconv.DBOperationNameKey])
-		assert.Equal(t, "desires", attrs[semconv.DBCollectionNameKey])
-		return
+	i := slices.IndexFunc(spans, func(s tracetest.SpanStub) bool {
+		return s.SpanKind == trace.SpanKindClient && s.Name == wantName &&
+			s.SpanContext.TraceID() == parent.TraceID() && s.Parent.SpanID() == parent.SpanID()
+	})
+	if i < 0 {
+		t.Fatalf("child DB span %q under parent %s not found", wantName, parent.SpanID())
 	}
-	t.Fatalf("child DB span %q under parent %s not found", wantName, parent.SpanID())
+	attrs := make(map[attribute.Key]string)
+	for _, kv := range spans[i].Attributes {
+		attrs[kv.Key] = kv.Value.AsString()
+	}
+	assert.Equal(t, "postgresql", attrs["db.system"])
+	assert.Equal(t, wantOp, attrs[semconv.DBOperationNameKey])
+	assert.Equal(t, "desires", attrs[semconv.DBCollectionNameKey])
 }
