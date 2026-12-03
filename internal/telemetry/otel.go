@@ -1,5 +1,4 @@
-// Package telemetry configures the OpenTelemetry TracerProvider and text map
-// propagators from standard OTEL_* environment variables.
+// Package telemetry sets up OpenTelemetry tracing from OTEL_* environment variables.
 package telemetry
 
 import (
@@ -41,21 +40,19 @@ const (
 	samplerParentBasedTraceIDRatio = "parentbased_traceidratio"
 )
 
-// InitTraceProvider initializes the global OpenTelemetry TracerProvider and
-// TextMapPropagator from standard OTEL_* environment variables.
-//
-// When OTEL_SDK_DISABLED=true, it installs the configured propagator without a
-// recording TracerProvider and returns (nil, nil). When no OTLP endpoint is
-// configured (and OTEL_TRACES_EXPORTER is not "console"), the TracerProvider is
-// created without an exporter so spans still generate trace_id and span_id for
-// log and problem correlation.
+// InitTraceProvider sets the global TracerProvider and propagator from OTEL_*
+// variables. It returns nil when enabled is false or OTEL_SDK_DISABLED=true.
+// Without an exporter, spans still get IDs for log correlation.
 func InitTraceProvider(
-	ctx context.Context, serviceName, serviceVersion string,
+	ctx context.Context, enabled bool, serviceName, serviceVersion string,
 ) (*sdktrace.TracerProvider, error) {
-	// Always install the configured propagator so traceparent extraction works
-	// even when OTEL_SDK_DISABLED=true or resource/exporter setup fails.
+	// Install the propagator first so traceparent extraction works if setup fails.
 	otel.SetTextMapPropagator(autoprop.NewTextMapPropagator())
 
+	if !enabled {
+		slog.InfoContext(ctx, "OpenTelemetry tracing disabled", "tracing_enabled", false)
+		return nil, nil
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv(envOtelSDKDisabled)), "true") {
 		slog.InfoContext(ctx, "OpenTelemetry SDK disabled", "exporter", "none")
 		return nil, nil
@@ -66,8 +63,7 @@ func InitTraceProvider(
 		return nil, fmt.Errorf("create trace exporter: %w", err)
 	}
 
-	// Put service attributes before WithFromEnv so serviceName/serviceVersion
-	// serve as defaults that OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES override.
+	// WithFromEnv comes last, so OTEL_* variables override these defaults.
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
 			semconv.ServiceName(serviceName),

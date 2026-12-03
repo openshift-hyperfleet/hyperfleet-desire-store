@@ -42,6 +42,7 @@ func captureDefaultLogger(t *testing.T) *bytes.Buffer {
 
 func resetOTelGlobals(t *testing.T) {
 	t.Helper()
+	oteltest.ClearEnv(t)
 	prevTP := otel.GetTracerProvider()
 	prevProp := otel.GetTextMapPropagator()
 	t.Cleanup(func() {
@@ -80,14 +81,8 @@ func resourceAttrs(t *testing.T, tp *sdktrace.TracerProvider) map[attribute.Key]
 func TestInitTraceProvider_DefaultResourceAndNoEndpoint(t *testing.T) {
 	resetOTelGlobals(t)
 	logBuf := captureDefaultLogger(t)
-	t.Setenv("OTEL_SDK_DISABLED", "")
-	t.Setenv("OTEL_TRACES_EXPORTER", "")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	t.Setenv("OTEL_SERVICE_NAME", "")
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
 
-	tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 	require.NoError(t, err)
 	require.NotNil(t, tp)
 	t.Cleanup(func() { require.NoError(t, tp.Shutdown(context.Background())) })
@@ -112,7 +107,7 @@ func TestInitTraceProvider_EnvOverridesResource(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "custom-service")
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging,team=core")
 
-	tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 	require.NoError(t, err)
 	require.NotNil(t, tp)
 	t.Cleanup(func() { require.NoError(t, tp.Shutdown(context.Background())) })
@@ -129,7 +124,7 @@ func TestInitTraceProvider_SDKDisabled(t *testing.T) {
 	logBuf := captureDefaultLogger(t)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 
-	tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 	require.NoError(t, err)
 	assert.Nil(t, tp)
 	_, span := otel.Tracer("test").Start(t.Context(), "disabled")
@@ -139,6 +134,24 @@ func TestInitTraceProvider_SDKDisabled(t *testing.T) {
 	records := decodeLogRecords(t, logBuf)
 	require.NotEmpty(t, records)
 	assert.Equal(t, "none", records[0].Exporter)
+}
+
+func TestInitTraceProvider_TracingDisabled(t *testing.T) {
+	resetOTelGlobals(t)
+	otel.SetTracerProvider(noop.NewTracerProvider())
+	endpoint, receiver := oteltest.StartGRPCServer(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint)
+
+	tp, err := InitTraceProvider(t.Context(), false, "hyperfleet-desire-store", "1.2.3")
+	require.NoError(t, err)
+	assert.Nil(t, tp)
+	_, span := otel.Tracer("test").Start(t.Context(), "disabled")
+	assert.False(t, span.SpanContext().IsValid())
+	span.End()
+	assert.Empty(t, receiver.SpanNames())
+
+	// The propagator is still installed, so an incoming traceparent is read.
+	assert.Contains(t, otel.GetTextMapPropagator().Fields(), "traceparent")
 }
 
 func TestInitTraceProvider_PropagatorsNone(t *testing.T) {
@@ -154,7 +167,7 @@ func TestInitTraceProvider_PropagatorsNone(t *testing.T) {
 
 	t.Setenv("OTEL_PROPAGATORS", "none")
 
-	tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 	require.NoError(t, err)
 	require.NotNil(t, tp)
 	t.Cleanup(func() { require.NoError(t, tp.Shutdown(context.Background())) })
@@ -179,7 +192,7 @@ func TestInitTraceProvider_ResourceErrorStillInstallsPropagator(t *testing.T) {
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "malformed_pair_without_equals")
 	t.Setenv("OTEL_PROPAGATORS", "")
 
-	tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 	require.Error(t, err)
 	assert.Nil(t, tp)
 
@@ -201,13 +214,13 @@ func TestInitTraceProvider_Exporters(t *testing.T) {
 		os.Stdout = w
 		t.Cleanup(func() { os.Stdout = origStdout })
 
-		tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 		require.NoError(t, err)
 		require.NotNil(t, tp)
 
 		_, span := otel.Tracer("test").Start(t.Context(), "console-export-span")
 		span.End()
-		require.NoError(t, tp.Shutdown(context.Background()))
+		require.NoError(t, tp.Shutdown(t.Context()))
 		require.NoError(t, w.Close())
 		os.Stdout = origStdout
 
@@ -230,13 +243,13 @@ func TestInitTraceProvider_Exporters(t *testing.T) {
 		t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "")
 		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "")
 
-		tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 		require.NoError(t, err)
 		require.NotNil(t, tp)
 
 		_, span := otel.Tracer("test").Start(t.Context(), "grpc-export-span")
 		span.End()
-		require.NoError(t, tp.Shutdown(context.Background()))
+		require.NoError(t, tp.Shutdown(t.Context()))
 
 		assert.Contains(t, receiver.SpanNames(), "grpc-export-span")
 
@@ -254,13 +267,13 @@ func TestInitTraceProvider_Exporters(t *testing.T) {
 		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint)
 		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
 
-		tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 		require.NoError(t, err)
 		require.NotNil(t, tp)
 
 		_, span := otel.Tracer("test").Start(t.Context(), "http-export-span")
 		span.End()
-		require.NoError(t, tp.Shutdown(context.Background()))
+		require.NoError(t, tp.Shutdown(t.Context()))
 
 		assert.Contains(t, receiver.SpanNames(), "http-export-span")
 
@@ -278,13 +291,13 @@ func TestInitTraceProvider_Exporters(t *testing.T) {
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
 		t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "bogus")
 
-		tp, err := InitTraceProvider(t.Context(), "hyperfleet-desire-store", "1.2.3")
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
 		require.NoError(t, err)
 		require.NotNil(t, tp)
 
 		_, span := otel.Tracer("test").Start(t.Context(), "fallback-grpc-export-span")
 		span.End()
-		require.NoError(t, tp.Shutdown(context.Background()))
+		require.NoError(t, tp.Shutdown(t.Context()))
 
 		assert.Contains(t, receiver.SpanNames(), "fallback-grpc-export-span")
 

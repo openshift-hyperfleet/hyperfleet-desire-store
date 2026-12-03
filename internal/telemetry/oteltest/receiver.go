@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -16,6 +18,19 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
+
+// ClearEnv unsets every OTEL_* variable and HYPERFLEET_TRACING_ENABLED for the
+// test, so settings inherited from the shell cannot change its result.
+func ClearEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "OTEL_") || name == "HYPERFLEET_TRACING_ENABLED" {
+			t.Setenv(name, "") // restores the value after the test
+			require.NoError(t, os.Unsetenv(name))
+		}
+	}
+}
 
 // Receiver records span names sent to an OTLP gRPC or HTTP/protobuf endpoint.
 type Receiver struct {
@@ -52,8 +67,7 @@ func (r *Receiver) SpanNames() []string {
 	return append([]string(nil), r.names...)
 }
 
-// StartGRPCServer starts a local OTLP gRPC trace receiver and returns its
-// endpoint URL and receiver.
+// StartGRPCServer starts an OTLP gRPC receiver and returns its endpoint URL.
 func StartGRPCServer(t *testing.T) (string, *Receiver) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -70,8 +84,7 @@ func StartGRPCServer(t *testing.T) (string, *Receiver) {
 	return "http://" + lis.Addr().String(), receiver
 }
 
-// StartHTTPServer starts a local OTLP HTTP/protobuf trace receiver and returns
-// its /v1/traces endpoint URL and receiver.
+// StartHTTPServer starts an OTLP HTTP/protobuf receiver and returns its /v1/traces URL.
 func StartHTTPServer(t *testing.T) (string, *Receiver) {
 	t.Helper()
 	receiver := &Receiver{}

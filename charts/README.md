@@ -133,7 +133,7 @@ the `migrate` command are documented in
 | monitoring.dashboard | object | `{"enabled":false}` | Grafana dashboard provisioning via sidecar ConfigMap |
 | monitoring.dashboard.enabled | bool | `false` | Create a ConfigMap with the Grafana dashboard (label `grafana_dashboard: "1"`) |
 | monitoring.tracing | object | `{"enabled":false,"otlpEndpoint":"","otlpProtocol":"grpc","propagators":"tracecontext,baggage","sampler":"parentbased_always_on","samplerArg":"","serviceName":"hyperfleet-desire-store"}` | OpenTelemetry distributed tracing configuration |
-| monitoring.tracing.enabled | bool | `false` | Enable OpenTelemetry trace export via OTEL_* environment variables. Also sets `OTEL_RESOURCE_ATTRIBUTES` to `k8s.namespace.name=<release namespace>` |
+| monitoring.tracing.enabled | bool | `false` | Enable OpenTelemetry tracing (`HYPERFLEET_TRACING_ENABLED`) and trace export via OTEL_* environment variables. Also sets `OTEL_RESOURCE_ATTRIBUTES` to `k8s.namespace.name=<release namespace>` |
 | monitoring.tracing.serviceName | string | `"hyperfleet-desire-store"` | Service name reported in exported spans (`OTEL_SERVICE_NAME`) |
 | monitoring.tracing.otlpEndpoint | string | `""` | OTLP collector endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`); required when `monitoring.tracing.enabled` is true |
 | monitoring.tracing.otlpProtocol | string | `"grpc"` | OTLP transport protocol (`OTEL_EXPORTER_OTLP_PROTOCOL`): `grpc` or `http/protobuf` |
