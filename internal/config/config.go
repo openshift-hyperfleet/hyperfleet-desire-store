@@ -146,9 +146,9 @@ var flagEnv = map[string]string{
 	"db-host":                "HYPERFLEET_DB_HOST",
 	"db-port":                "HYPERFLEET_DB_PORT",
 	"db-name":                "HYPERFLEET_DB_NAME",
-	"db-user":                "HYPERFLEET_DB_USER",
-	"db-sslmode":             "HYPERFLEET_DB_SSLMODE",
-	"db-ca-file":             "HYPERFLEET_DB_CA_FILE",
+	"db-username":            "HYPERFLEET_DB_USERNAME",
+	"db-ssl-mode":            "HYPERFLEET_DB_SSL_MODE",
+	"db-root-cert-file":      "HYPERFLEET_DB_ROOT_CERT_FILE",
 }
 
 // BindFlags registers every setting on flags, using the values already in c as

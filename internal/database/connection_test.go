@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/config"
 )
 
@@ -77,11 +79,11 @@ func TestConnectionConfigRejectsMissingOrUnsafeSettings(t *testing.T) {
 		{"zero port", func(c *config.Database) { c.Port = 0 }, "db-port"},
 		{"implicit database", func(c *config.Database) { c.Name = "" }, "db-name"},
 		{"wrong database", func(c *config.Database) { c.Name = "hyperfleet" }, "db-name"},
-		{"missing user", func(c *config.Database) { c.User = " " }, "db-user"},
+		{"missing user", func(c *config.Database) { c.User = " " }, "db-username"},
 		{"missing TLS mode", func(c *config.Database) { c.SSLMode = "" }, verifiedTLSMode},
 		{"weak TLS mode", func(c *config.Database) { c.SSLMode = "require" }, verifiedTLSMode},
-		{"missing CA bundle", func(c *config.Database) { c.CAFile = "" }, "db-ca-file"},
-		{"unreadable CA bundle", func(c *config.Database) { c.CAFile += ".missing" }, "db-ca-file"},
+		{"missing CA bundle", func(c *config.Database) { c.CAFile = "" }, "db-root-cert-file"},
+		{"unreadable CA bundle", func(c *config.Database) { c.CAFile += ".missing" }, "db-root-cert-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := opts
@@ -114,6 +116,17 @@ func TestStartupDoesNotReturnAnUnverifiedPool(t *testing.T) {
 	cancel()
 	if pool, err := OpenPool(ctx, opts, 2); err == nil || pool != nil {
 		t.Fatal("startup returned a pool without connecting")
+	}
+}
+
+func TestStartupErrorKeepsSQLSTATEWithoutServerText(t *testing.T) {
+	pgErr := &pgconn.PgError{Code: "28P01", Message: `password authentication failed for user "app"`}
+	sanitized := startupError(pgErr)
+	if !strings.Contains(sanitized.Error(), "28P01") {
+		t.Fatal("expected the SQLSTATE in the sanitized startup error")
+	}
+	if strings.Contains(sanitized.Error(), "password authentication failed") {
+		t.Fatal("expected the server-supplied message to be dropped")
 	}
 }
 

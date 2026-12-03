@@ -201,7 +201,7 @@ func TestCommandsRejectUnverifiedTransport(t *testing.T) {
 		want   string
 	}{
 		{"weak", func(c *config.Database) { c.SSLMode = "require" }, "verify-full"},
-		{"missing CA", func(c *config.Database) { c.CAFile += ".missing" }, "db-ca-file"},
+		{"missing CA", func(c *config.Database) { c.CAFile += ".missing" }, "db-root-cert-file"},
 		{"untrusted CA", func(c *config.Database) { c.CAFile = ca }, "server certificate verification"},
 		{"wrong hostname", func(c *config.Database) {
 			switch c.Host {
@@ -228,7 +228,7 @@ func TestCommandsRejectUnverifiedTransport(t *testing.T) {
 						role, password = appRole, appPassword
 					}
 					args := []string{command, "--db-host", opts.Host, "--db-port", fmt.Sprint(opts.Port), "--db-name", opts.Name,
-						"--db-user", role, "--db-sslmode", opts.SSLMode, "--db-ca-file", opts.CAFile}
+						"--db-username", role, "--db-ssl-mode", opts.SSLMode, "--db-root-cert-file", opts.CAFile}
 					if command == serve {
 						args = append(args, serveOnlyArgs...)
 					}

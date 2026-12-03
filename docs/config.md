@@ -64,9 +64,9 @@ silently ignored.
 | `--db-host` | `HYPERFLEET_DB_HOST` | none, required | One read-write PostgreSQL endpoint (TCP hostname or IP address) covered by the server certificate. Neither a host list nor a Unix socket is supported. |
 | `--db-port` | `HYPERFLEET_DB_PORT` | `5432` | PostgreSQL TCP port, from `1` to `65535`. |
 | `--db-name` | `HYPERFLEET_DB_NAME` | none, required | Must explicitly name `desire_store`. |
-| `--db-user` | `HYPERFLEET_DB_USER` | none, required | The runtime role for `serve` or the provisioned schema owner's login for `migrate`. |
-| `--db-sslmode` | `HYPERFLEET_DB_SSLMODE` | none, required | Must be `verify-full`. |
-| `--db-ca-file` | `HYPERFLEET_DB_CA_FILE` | none, required | Readable PEM certificate authority (CA) bundle supplied by the database owner. |
+| `--db-username` | `HYPERFLEET_DB_USERNAME` | none, required | The runtime role for `serve` or the provisioned schema owner's login for `migrate`. |
+| `--db-ssl-mode` | `HYPERFLEET_DB_SSL_MODE` | none, required | Must be `verify-full`. |
+| `--db-root-cert-file` | `HYPERFLEET_DB_ROOT_CERT_FILE` | none, required | Readable PEM certificate authority (CA) bundle supplied by the database owner. |
 | none | `HYPERFLEET_DB_PASSWORD` | none, required | Password for the selected login; supply it through the role's secret, not a flag. |
 
 Both commands require an actual, hostname-verified Transport Layer Security (TLS)
@@ -87,10 +87,12 @@ started, probes report process state and do not query PostgreSQL.
 
 The platform admin provisions the database before either command runs, per [ADR-0026](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/adrs/0026-co-located-service-databases-shared-postgres-isolation.md) and the [co-located databases design](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/docs/co-located-service-databases-postgres-design.md):
 
-- A migration role that owns the `desire_store` schema. `migrate` must run as that role's login: tables created under a different owner leave the runtime role without its default privileges, and `serve` then fails its startup access check.
-- A runtime role with `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tables through `ALTER DEFAULT PRIVILEGES` defined for the migration role. It holds no `CREATE` or `TEMPORARY` privilege.
+- The `desire_store_migrate` role that owns the `desire_store` schema. `migrate` must run as that role's login: tables created under a different owner leave the runtime role without its default privileges, and `serve` then fails its startup access check.
+- The `desire_store_app` runtime role with `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tables through `ALTER DEFAULT PRIVILEGES` defined for the migration role. It holds no `CREATE` or `TEMPORARY` privilege.
 
-The executable reference for these grants is [`test/integration/roles.sql`](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/test/integration/roles.sql), which the integration suite applies to its ephemeral PostgreSQL.
+The schema must be pre-created and owned by the migration role: `migrate` does not run `CREATE SCHEMA`, so the design's alternative of granting `CREATE` and letting the role create the schema itself is not supported. The ledger's creation transaction also revokes access for the runtime role by name, so both roles must exist before `migrate` runs.
+
+The executable reference for these grants is [`test/integration/roles.sql`](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/test/integration/roles.sql), which the integration suite applies to its ephemeral PostgreSQL. Deployed provisioning and Secret wiring belong to [HYPERFLEET-1828](https://redhat.atlassian.net/browse/HYPERFLEET-1828).
 
 ## Example
 
@@ -103,6 +105,18 @@ The example needs the required settings from the table in the environment too.
 It listens on `:9000` for the data plane and `:8080` for health checks. It logs
 text to stdout at `info` level. It uses the flag's `25s` shutdown budget instead
 of the environment's `30` seconds.
+
+Run `migrate` first, with the schema owner's login instead of the runtime
+role's:
+
+```bash
+HYPERFLEET_DB_PASSWORD="$MIGRATE_PASSWORD" HYPERFLEET_DB_HOST=postgres.hub.svc \
+  HYPERFLEET_DB_NAME=desire_store HYPERFLEET_DB_USERNAME=desire_store_migrate \
+  HYPERFLEET_DB_SSL_MODE=verify-full HYPERFLEET_DB_ROOT_CERT_FILE=/etc/hyperfleet/db-ca.pem \
+  ./bin/hyperfleet-desire-store migrate
+```
+
+The database must be provisioned as described in [Database provisioning](#database-provisioning).
 
 ## References
 

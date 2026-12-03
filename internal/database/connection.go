@@ -83,7 +83,7 @@ var errRuntimeAccess = errors.New("PostgreSQL schema or runtime access is not re
 
 func checkRuntimeAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	const readSchema = `SELECT management_cluster, type, "group", resource, namespace, name, owner, origin_id,
-		target_version, generation, version, spec, status, apply_kube_content, read_kube_content
+		target_version, generation, version, status, apply_kube_content, read_kube_content
 		FROM desire_store.desires LIMIT 0`
 	if _, err := pool.Exec(ctx, readSchema); err != nil {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
@@ -115,7 +115,7 @@ func connectionConfig(opts config.Database) (*pgxpool.Config, error) {
 	// as a request to trust the machine's certificate pool.
 	caPath, err := filepath.Abs(opts.CAFile)
 	if err != nil {
-		return nil, errors.New("cannot resolve db-ca-file")
+		return nil, errors.New("cannot resolve db-root-cert-file")
 	}
 	password := os.Getenv(passwordEnv)
 	if password == "" {
@@ -140,7 +140,7 @@ func connectionConfig(opts config.Database) (*pgxpool.Config, error) {
 	if err != nil {
 		// pgx parse errors may carry the connection string. Return the setting
 		// names, not the driver error or the values supplied to it.
-		return nil, errors.New("invalid PostgreSQL connection settings; check db-ca-file is a readable PEM CA bundle")
+		return nil, errors.New("invalid PostgreSQL connection settings; check db-root-cert-file is a readable PEM CA bundle")
 	}
 	c := cfg.ConnConfig
 	if err := verifyParsedConnection(c, opts); err != nil {
@@ -178,13 +178,13 @@ func validateConnectionOptions(opts config.Database) error {
 		return errors.New("db-name must explicitly be desire_store")
 	}
 	if strings.TrimSpace(opts.User) == "" || strings.ContainsRune(opts.User, 0) {
-		return errors.New("db-user must name a PostgreSQL login role")
+		return errors.New("db-username must name a PostgreSQL login role")
 	}
 	if opts.SSLMode != "verify-full" {
-		return errors.New("db-sslmode must be verify-full")
+		return errors.New("db-ssl-mode must be verify-full")
 	}
 	if strings.TrimSpace(opts.CAFile) == "" {
-		return errors.New("db-ca-file must name a readable PEM CA bundle")
+		return errors.New("db-root-cert-file must name a readable PEM CA bundle")
 	}
 	return nil
 }
@@ -197,8 +197,14 @@ func startupError(err error) error {
 		return errors.New("PostgreSQL startup connection canceled")
 	}
 	if errors.As(err, new(*tls.CertificateVerificationError)) {
-		return errors.New("PostgreSQL startup failed server certificate verification; check db-host and db-ca-file")
+		return errors.New("PostgreSQL startup failed server certificate verification; check db-host and db-root-cert-file")
 	}
-	// A server-supplied error message can echo credentials or other input.
+	// A server-supplied error message can echo credentials or other input,
+	// but the SQLSTATE separates an authentication failure from a missing
+	// database or a refused connection without echoing anything.
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		return fmt.Errorf("PostgreSQL startup failed (SQLSTATE %s); check the read-write endpoint, "+
+			"TLS settings and login credential", pgErr.SQLState())
+	}
 	return errors.New("PostgreSQL startup failed; check the read-write endpoint, TLS settings and login credential")
 }

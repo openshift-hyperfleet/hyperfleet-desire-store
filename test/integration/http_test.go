@@ -81,6 +81,25 @@ func (a testAPI) do(ctx context.Context, method, path, token, body string) *http
 	return r
 }
 
+// doHeaders also sets client-supplied headers, for requests that must not
+// change the outcome: the service authenticates only from the Wristband.
+func (a testAPI) doHeaders(ctx context.Context, method, path, token, body string, header http.Header,
+) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for name, values := range header {
+		req.Header[name] = values
+	}
+	if token != "" {
+		req.Header.Set(auth.HeaderWristband, token)
+	}
+	r := httptest.NewRecorder()
+	a.ServeHTTP(r, req)
+	return r
+}
+
 func expect(t *testing.T, r *httptest.ResponseRecorder, status int, code string) map[string]any {
 	t.Helper()
 	require.Equal(t, status, r.Code, r.Body.String())
@@ -116,6 +135,7 @@ func TestMountedREST(t *testing.T) {
 	}
 	expect(t, do("GET", strings.Replace(base, partition, "mc-other", 1), applierToken, ""), 403, "HYPERFLEET-AUZ-002")
 	expect(t, do("PUT", apply, adapterToken, applyBody("demo")), 201, "")
+	expect(t, do("PUT", apply, adapterToken, applyBody("demo")), 409, "HYPERFLEET-CNF-001")
 	before := get(apply)
 	status := `{"version":1,"status":{"conditions":[{"type":"Successful","status":"True",` +
 		`"reason":"Applied","message":"applied","lastTransitionTime":"2026-11-30T00:00:00Z","observedGeneration":1}]}}`
@@ -124,6 +144,18 @@ func TestMountedREST(t *testing.T) {
 	require.Equal(t, before, get(apply))
 	expect(t, do("PUT", apply, applierToken, spec), 403, "HYPERFLEET-AUZ-001")
 	require.Equal(t, before, get(apply))
+	// Forged client headers must not upgrade the caller or move its partition:
+	// the Wristband alone decides the class, identity, and partition (ISO-3).
+	forged := http.Header{}
+	forged.Set("Authorization", "Bearer "+applierToken)
+	forged.Set("X-Hf-Caller-Class", "remote-applier")
+	forged.Set("X-Hf-Identity", applier)
+	forged.Set("X-Hf-Partition", "mc-other")
+	expect(t, a.doHeaders(t.Context(), "PUT", apply+"/status", adapterToken, status, forged), 403, "HYPERFLEET-AUZ-001")
+	require.Equal(t, before, get(apply))
+	expect(t, a.doHeaders(t.Context(), "GET", strings.Replace(apply, partition, "mc-other", 1),
+		adapterToken, "", forged), 403, "HYPERFLEET-AUZ-002")
+	expect(t, a.doHeaders(t.Context(), "GET", apply, "", "", forged), 401, "HYPERFLEET-AUT-001")
 	expect(t, do("PUT", apply, otherToken, spec), 409, "HYPERFLEET-CNF-004")
 	require.Equal(t, before, get(apply))
 	expect(t, do("PUT", apply+"/status", applierToken, status), 204, "")
@@ -158,6 +190,20 @@ func TestMountedREST(t *testing.T) {
 	expect(t, do("DELETE", read+"?version=2", sweeperToken, ""), 409, "HYPERFLEET-CNF-002")
 	expect(t, do("DELETE", read+"?version=1", sweeperToken, ""), 204, "")
 	expect(t, do("DELETE", del+"?version=1", sweeperToken, ""), 204, "")
+	// A DeleteDesire create supersedes the caller's ApplyDesire atomically.
+	// An ApplyDesire create is refused while the delete is unconfirmed, and
+	// recreates the desire once the Applier confirms it, retiring the
+	// confirmed delete.
+	pendingDel := base + "/delete::configmaps:default:pending"
+	pendingApply := base + "/apply::configmaps:default:pending"
+	expect(t, do("PUT", pendingApply, adapterToken, applyBody("pending")), 201, "")
+	expect(t, do("PUT", pendingDel, adapterToken, deleteBody), 201, "")
+	expect(t, do("PUT", pendingApply, adapterToken, applyBody("pending")), 409, "HYPERFLEET-CNF-003")
+	confirmed := `{"version":1,"status":{"conditions":[{"type":"Successful","status":"True",` +
+		`"reason":"Deleted","message":"deleted","lastTransitionTime":"2026-11-30T00:00:00Z","observedGeneration":1}]}}`
+	expect(t, do("PUT", pendingDel+"/status", applierToken, confirmed), 204, "")
+	expect(t, do("PUT", pendingApply, adapterToken, applyBody("pending")), 201, "")
+	expect(t, do("GET", pendingDel, adapterToken, ""), 404, "HYPERFLEET-NTF-001")
 	scrape := httptest.NewRecorder()
 	a.metrics.Handler().ServeHTTP(scrape, httptest.NewRequest("GET", "/metrics", nil))
 	require.Contains(t, scrape.Body.String(), "hyperfleet_desire_store_requests_total{")

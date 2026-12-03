@@ -21,9 +21,11 @@ func (c *Database) BindFlags(flags *pflag.FlagSet) {
 	usage := func(name, help string) string { return help + " (" + flagEnv[name] + ")" }
 	flags.StringVar(&c.Host, "db-host", c.Host, usage("db-host", "single PostgreSQL TCP hostname or IP address, required"))
 	flags.Uint16Var(&c.Port, "db-port", c.Port, usage("db-port", "PostgreSQL TCP port"))
-	flags.StringVar(&c.Name, "db-name", c.Name, usage("db-name", "PostgreSQL database: desire_store, required"))
-	flags.StringVar(&c.User, "db-user", c.User, usage("db-user", "PostgreSQL login role, required"))
-	flags.StringVar(&c.SSLMode, "db-sslmode", c.SSLMode, usage("db-sslmode", "PostgreSQL TLS mode: verify-full, required"))
-	flags.StringVar(&c.CAFile, "db-ca-file", c.CAFile,
-		usage("db-ca-file", "PEM CA bundle for PostgreSQL server verification, required"))
+	flags.StringVar(&c.Name, "db-name", c.Name,
+		usage("db-name", "PostgreSQL database name; must be desire_store, required"))
+	flags.StringVar(&c.User, "db-username", c.User, usage("db-username", "PostgreSQL login role, required"))
+	flags.StringVar(&c.SSLMode, "db-ssl-mode", c.SSLMode,
+		usage("db-ssl-mode", "PostgreSQL TLS mode: verify-full, required"))
+	flags.StringVar(&c.CAFile, "db-root-cert-file", c.CAFile,
+		usage("db-root-cert-file", "PEM CA bundle for PostgreSQL server verification, required"))
 }

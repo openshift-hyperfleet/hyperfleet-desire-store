@@ -10,7 +10,6 @@ CREATE TABLE desire_store.desires (
     target_version bytea,
     generation bigint NOT NULL CHECK (generation > 0),
     version bigint NOT NULL CHECK (version > 0),
-    spec jsonb,
     status jsonb,
     apply_kube_content bytea,
     read_kube_content bytea,
