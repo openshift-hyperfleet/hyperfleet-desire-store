@@ -118,6 +118,24 @@ HYPERFLEET_DB_PASSWORD="$MIGRATE_PASSWORD" HYPERFLEET_DB_HOST=postgres.hub.svc \
 
 The database must be provisioned as described in [Database provisioning](#database-provisioning).
 
+## Tracing
+
+`serve` configures OpenTelemetry tracing from standard `OTEL_*` environment variables (no CLI flags):
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_SERVICE_NAME` | `hyperfleet-desire-store` | Service name attached to exported spans (`service.name`). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Base OTLP collector endpoint. If both endpoint variables are unset, the service still creates spans for `trace_id` and `span_id` correlation. It does not export them, unless `OTEL_TRACES_EXPORTER=console` is set. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Trace-specific OTLP collector endpoint; takes precedence over `OTEL_EXPORTER_OTLP_ENDPOINT`. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | OTLP transport protocol: `grpc` or `http/protobuf`. Unrecognized values log a warning and fall back to `grpc`. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | unset | Trace-specific OTLP transport protocol; takes precedence over `OTEL_EXPORTER_OTLP_PROTOCOL`. |
+| `OTEL_TRACES_EXPORTER` | unset | Set to `console` to export spans to stdout, or `none` to disable trace export. |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Sampler: `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, or `parentbased_traceidratio`. Unrecognized values log a warning and fall back to `parentbased_always_on`. |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sampling ratio (`0.0` to `1.0`) for ratio-based samplers. Invalid values log a warning and fall back to `1.0`. |
+| `OTEL_PROPAGATORS` | `tracecontext,baggage` | Comma-separated text map propagators (for example `none` to ignore incoming `traceparent` headers). |
+| `OTEL_RESOURCE_ATTRIBUTES` | unset | Additional `key=value` resource attributes merged onto the OpenTelemetry resource. |
+| `OTEL_SDK_DISABLED` | `false` | Set to `true` to disable tracer provider initialization. |
+
 ## References
 
 - [HyperFleet configuration standard](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/standards/configuration.md)
