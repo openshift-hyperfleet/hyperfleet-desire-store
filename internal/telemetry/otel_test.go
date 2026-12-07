@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ type logRecord struct {
 	Msg      string `json:"msg"`
 	Exporter string `json:"exporter"`
 	Protocol string `json:"protocol"`
+	Error    string `json:"error"`
 }
 
 func captureDefaultLogger(t *testing.T) *bytes.Buffer {
@@ -307,6 +309,90 @@ func TestInitTraceProvider_Exporters(t *testing.T) {
 		assert.Equal(t, "INFO", records[1].Level)
 		assert.Equal(t, "grpc", records[1].Protocol)
 	})
+
+	t.Run("exporter_none_ignores_endpoint", func(t *testing.T) {
+		resetOTelGlobals(t)
+		logBuf := captureDefaultLogger(t)
+
+		endpoint, receiver := oteltest.StartGRPCServer(t)
+		t.Setenv("OTEL_TRACES_EXPORTER", "none")
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
+		require.NoError(t, err)
+		require.NotNil(t, tp)
+
+		_, span := otel.Tracer("test").Start(t.Context(), "none-export-span")
+		span.End()
+		require.NoError(t, tp.Shutdown(t.Context()))
+
+		assert.Empty(t, receiver.SpanNames())
+		records := decodeLogRecords(t, logBuf)
+		require.NotEmpty(t, records)
+		assert.Equal(t, "none", records[0].Exporter)
+	})
+
+	t.Run("traces_endpoint_overrides_generic_endpoint", func(t *testing.T) {
+		resetOTelGlobals(t)
+
+		genericEndpoint, genericReceiver := oteltest.StartGRPCServer(t)
+		tracesEndpoint, tracesReceiver := oteltest.StartGRPCServer(t)
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", genericEndpoint)
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", tracesEndpoint)
+
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
+		require.NoError(t, err)
+		require.NotNil(t, tp)
+
+		_, span := otel.Tracer("test").Start(t.Context(), "traces-endpoint-span")
+		span.End()
+		require.NoError(t, tp.Shutdown(t.Context()))
+
+		assert.Contains(t, tracesReceiver.SpanNames(), "traces-endpoint-span")
+		assert.Empty(t, genericReceiver.SpanNames())
+	})
+
+	t.Run("traces_protocol_overrides_generic_protocol", func(t *testing.T) {
+		resetOTelGlobals(t)
+		logBuf := captureDefaultLogger(t)
+
+		endpoint, receiver := oteltest.StartHTTPServer(t)
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint)
+		t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
+
+		tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
+		require.NoError(t, err)
+		require.NotNil(t, tp)
+
+		_, span := otel.Tracer("test").Start(t.Context(), "traces-protocol-span")
+		span.End()
+		require.NoError(t, tp.Shutdown(t.Context()))
+
+		assert.Contains(t, receiver.SpanNames(), "traces-protocol-span")
+		records := decodeLogRecords(t, logBuf)
+		require.NotEmpty(t, records)
+		assert.Equal(t, "http/protobuf", records[0].Protocol)
+	})
+}
+
+func TestInitTraceProvider_RoutesSDKErrorsToSlog(t *testing.T) {
+	resetOTelGlobals(t)
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+
+	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
+	require.NoError(t, err)
+	require.NotNil(t, tp)
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	logBuf := captureDefaultLogger(t)
+	otel.Handle(errors.New("export failed"))
+
+	records := decodeLogRecords(t, logBuf)
+	require.Len(t, records, 1)
+	assert.Equal(t, "WARN", records[0].Level)
+	assert.Equal(t, "OpenTelemetry error", records[0].Msg)
+	assert.Equal(t, "export failed", records[0].Error)
 }
 
 func TestSelectSampler(t *testing.T) {

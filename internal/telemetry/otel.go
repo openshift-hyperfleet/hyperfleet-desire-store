@@ -58,6 +58,11 @@ func InitTraceProvider(
 		return nil, nil
 	}
 
+	// Without this, the SDK writes export failures to stderr through the log package.
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		slog.Warn("OpenTelemetry error", "error", err)
+	}))
+
 	exporter, err := createExporter(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create trace exporter: %w", err)
