@@ -106,7 +106,7 @@ type Config struct {
 	DBOperationTimeout time.Duration
 	DB                 Database
 	// TracingEnabled turns OpenTelemetry tracing on or off, as the tracing
-	// standard defines. OTEL_SDK_DISABLED=true also turns it off.
+	// standard defines.
 	TracingEnabled bool
 }
 
