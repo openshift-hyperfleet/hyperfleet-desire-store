@@ -175,6 +175,19 @@ func deleteAtVersion(ctx context.Context, tx pgx.Tx, id desire.Identity, version
 	return err
 }
 
+// updateRow runs one UPDATE in a span and returns noRow when it changes no row.
+func updateRow(ctx context.Context, tx pgx.Tx, query string, args []any, noRow error) (retErr error) {
+	ctx, span := startSpan(ctx, opUpdate)
+	defer func() { endSpan(span, retErr) }()
+
+	n, err := tx.Exec(ctx, query, args...)
+	if err == nil && n.RowsAffected() != 1 {
+		// A cooperating writer cannot change the row under the target lock.
+		return noRow
+	}
+	return err
+}
+
 type versionConflict struct{ actual int64 }
 
 func (e versionConflict) Error() string        { return desire.ErrVersionConflict.Error() }
@@ -256,14 +269,8 @@ func (s *Store) UpdateApplyDesireSpec(ctx context.Context, id desire.Identity, s
 			r.generation++
 		}
 		args := append(argsFor(id), version, []byte(spec.KubeContent), r.generation)
-		updateCtx, span := startSpan(ctx, opUpdate)
-		n, err := tx.Exec(updateCtx, `UPDATE `+table+` SET apply_kube_content = $8, generation = $9, version = version + 1
-			WHERE `+identityFilter+` AND version = $7`, args...)
-		if err == nil && n.RowsAffected() != 1 {
-			err = desire.ErrAborted
-		}
-		endSpan(span, err)
-		if err != nil {
+		if err := updateRow(ctx, tx, `UPDATE `+table+` SET apply_kube_content = $8, generation = $9, version = version + 1
+			WHERE `+identityFilter+` AND version = $7`, args, desire.ErrAborted); err != nil {
 			return err
 		}
 		r.applyContent = desire.CloneApplySpec(spec).KubeContent
@@ -325,17 +332,11 @@ func (s *Store) updateStatus(ctx context.Context, id desire.Identity, typ desire
 			query = `UPDATE ` + table + ` SET status = $7, version = version + 1 WHERE ` + identityFilter + ` AND version = $8`
 			args = append(argsFor(id), doc, *version)
 		}
-		updateCtx, span := startSpan(ctx, opUpdate)
-		n, err := tx.Exec(updateCtx, query, args...)
-		if err == nil && n.RowsAffected() != 1 {
-			if version != nil {
-				err = desire.ErrAborted
-			} else {
-				err = desire.ErrNotFound
-			}
+		noRow := desire.ErrNotFound
+		if version != nil {
+			noRow = desire.ErrAborted
 		}
-		endSpan(span, err)
-		if err != nil {
+		if err := updateRow(ctx, tx, query, args, noRow); err != nil {
 			return err
 		}
 		if version != nil {

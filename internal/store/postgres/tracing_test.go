@@ -206,6 +206,35 @@ func TestInsertAndDeleteAtVersion_Tracing(t *testing.T) {
 		assert.Equal(t, codes.Error, spans[0].Status.Code)
 	})
 
+	for _, tc := range []struct {
+		name     string
+		tag      string
+		noRow    error
+		wantErr  error
+		wantCode codes.Code
+	}{
+		{"updateRow", "UPDATE 1", desire.ErrAborted, nil, codes.Unset},
+		{"updateRow_stale_version_records_error", "UPDATE 0", desire.ErrAborted, desire.ErrAborted, codes.Error},
+		{"updateRow_missing_row_does_not_mark_span_error", "UPDATE 0", desire.ErrNotFound, desire.ErrNotFound, codes.Unset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exporter.Reset()
+			tx := &stubTx{execTag: pgconn.NewCommandTag(tc.tag)}
+			err := updateRow(t.Context(), tx, "UPDATE", nil, tc.noRow)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+
+			spans := exporter.GetSpans()
+			require.Len(t, spans, 1)
+			assertDBSpanAttrs(t, spans[0], opUpdate)
+			assert.Equal(t, tc.wantCode, spans[0].Status.Code)
+			assert.Equal(t, spans[0].SpanContext.SpanID(), trace.SpanContextFromContext(tx.lastCtx).SpanID())
+		})
+	}
+
 	t.Run("raw_pg_error_and_connect_error_are_redacted", func(t *testing.T) {
 		const secretMsg = "secret row value leak"
 		exporter.Reset()
