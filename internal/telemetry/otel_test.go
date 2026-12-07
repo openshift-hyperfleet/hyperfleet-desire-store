@@ -120,24 +120,6 @@ func TestInitTraceProvider_EnvOverridesResource(t *testing.T) {
 	assert.Equal(t, "core", attrs[attribute.Key("team")])
 }
 
-func TestInitTraceProvider_SDKDisabled(t *testing.T) {
-	resetOTelGlobals(t)
-	otel.SetTracerProvider(noop.NewTracerProvider())
-	logBuf := captureDefaultLogger(t)
-	t.Setenv("OTEL_SDK_DISABLED", "true")
-
-	tp, err := InitTraceProvider(t.Context(), true, "hyperfleet-desire-store", "1.2.3")
-	require.NoError(t, err)
-	assert.Nil(t, tp)
-	_, span := otel.Tracer("test").Start(t.Context(), "disabled")
-	assert.False(t, span.SpanContext().IsValid())
-	span.End()
-
-	records := decodeLogRecords(t, logBuf)
-	require.NotEmpty(t, records)
-	assert.Equal(t, "none", records[0].Exporter)
-}
-
 func TestInitTraceProvider_TracingDisabled(t *testing.T) {
 	resetOTelGlobals(t)
 	otel.SetTracerProvider(noop.NewTracerProvider())

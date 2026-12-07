@@ -138,7 +138,7 @@ the `migrate` command are documented in
 | monitoring.tracing.otlpEndpoint | string | `""` | OTLP collector endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`); required when `monitoring.tracing.enabled` is true |
 | monitoring.tracing.otlpProtocol | string | `"grpc"` | OTLP transport protocol (`OTEL_EXPORTER_OTLP_PROTOCOL`): `grpc` or `http/protobuf` |
 | monitoring.tracing.sampler | string | `"parentbased_always_on"` | Trace sampler (`OTEL_TRACES_SAMPLER`) |
-| monitoring.tracing.samplerArg | string | `""` | Optional sampling ratio (`OTEL_TRACES_SAMPLER_ARG`) for ratio-based samplers |
+| monitoring.tracing.samplerArg | string | `1.0` (service default) | Optional sampling ratio (`OTEL_TRACES_SAMPLER_ARG`) for ratio-based samplers. Empty uses the service default. |
 | monitoring.tracing.propagators | string | `"tracecontext,baggage"` | Comma-separated text map propagators (`OTEL_PROPAGATORS`) |
 
 ----------------------------------------------

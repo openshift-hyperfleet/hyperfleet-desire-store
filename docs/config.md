@@ -121,7 +121,7 @@ The database must be provisioned as described in [Database provisioning](#databa
 
 ## Tracing
 
-`--tracing-enabled` (`HYPERFLEET_TRACING_ENABLED`) turns tracing on or off. When it is `false`, or when `OTEL_SDK_DISABLED=true`, the service creates no spans. It still reads an incoming `traceparent` header, so logs and problem bodies keep the caller's `trace_id`. The Helm chart sets this variable from `monitoring.tracing.enabled`, which defaults to `false`.
+`--tracing-enabled` (`HYPERFLEET_TRACING_ENABLED`) turns tracing on or off. When it is `false`, the service creates no spans. It still reads an incoming `traceparent` header, so logs and problem bodies keep the caller's `trace_id`. The Helm chart sets this variable from `monitoring.tracing.enabled`, which defaults to `false`.
 
 When tracing is on, `serve` reads these standard OpenTelemetry environment variables:
 
@@ -137,7 +137,6 @@ When tracing is on, `serve` reads these standard OpenTelemetry environment varia
 | `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sampling ratio (`0.0` to `1.0`) for ratio-based samplers. Invalid values log a warning and fall back to `1.0`. |
 | `OTEL_PROPAGATORS` | `tracecontext,baggage` | Comma-separated text map propagators (for example `none` to ignore incoming `traceparent` headers). |
 | `OTEL_RESOURCE_ATTRIBUTES` | unset | Additional `key=value` resource attributes merged onto the OpenTelemetry resource. |
-| `OTEL_SDK_DISABLED` | `false` | Set to `true` to turn tracing off, as `HYPERFLEET_TRACING_ENABLED=false` does. |
 
 ## References
 

@@ -252,7 +252,9 @@ monitoring:
     otlpProtocol: "grpc"
     # -- Trace sampler (`OTEL_TRACES_SAMPLER`)
     sampler: "parentbased_always_on"
-    # -- Optional sampling ratio (`OTEL_TRACES_SAMPLER_ARG`) for ratio-based samplers
+    # -- Optional sampling ratio (`OTEL_TRACES_SAMPLER_ARG`) for ratio-based samplers.
+    # Empty uses the service default.
+    # @default -- `1.0` (service default)
     samplerArg: ""
     # -- Comma-separated text map propagators (`OTEL_PROPAGATORS`)
     propagators: "tracecontext,baggage"

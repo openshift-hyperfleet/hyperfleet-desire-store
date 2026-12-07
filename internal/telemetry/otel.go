@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	envOtelSDKDisabled             = "OTEL_SDK_DISABLED"
 	envOtelTracesExporter          = "OTEL_TRACES_EXPORTER"
 	envOtelExporterOtlpEndpoint    = "OTEL_EXPORTER_OTLP_ENDPOINT"
 	envOtelExporterOtlpTracesEndpt = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
@@ -41,7 +40,7 @@ const (
 )
 
 // InitTraceProvider sets the global TracerProvider and propagator from OTEL_*
-// variables. It returns nil when enabled is false or OTEL_SDK_DISABLED=true.
+// variables. It returns nil when enabled is false.
 // Without an exporter, spans still get IDs for log correlation.
 func InitTraceProvider(
 	ctx context.Context, enabled bool, serviceName, serviceVersion string,
@@ -51,10 +50,6 @@ func InitTraceProvider(
 
 	if !enabled {
 		slog.InfoContext(ctx, "OpenTelemetry tracing disabled", "tracing_enabled", false)
-		return nil, nil
-	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(envOtelSDKDisabled)), "true") {
-		slog.InfoContext(ctx, "OpenTelemetry SDK disabled", "exporter", "none")
 		return nil, nil
 	}
 
