@@ -13,9 +13,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/auth"
@@ -446,4 +448,320 @@ func TestDatabaseRequestBudgets(t *testing.T) {
 			require.Less(t, time.Since(start), 2*time.Second)
 		})
 	}
+}
+
+func statusBody(version int, reason string) string {
+	return fmt.Sprintf(`{"version":%d,"status":{"conditions":[{"type":"Successful","status":"True",`+
+		`"reason":%q,"message":"m","lastTransitionTime":"2026-11-30T00:00:00Z","observedGeneration":1}]}}`, version, reason)
+}
+
+func TestRESTWriteRules(t *testing.T) {
+	f := postgresFixture(t)
+	f.migrate(t)
+	a := mountAPI(t, f.runtime(t, 2), time.Second, 5*time.Second)
+	adapterToken := a.token(t, auth.ClassFleetScoped, adapter, partition)
+	otherToken := a.token(t, auth.ClassFleetScoped, otherAdapter, partition)
+	applierToken := a.token(t, auth.ClassRemoteApplier, applier, partition)
+	sweeperToken := a.token(t, auth.ClassFleetScoped, authtest.SweeperID, partition)
+	do := func(method, path, token, body string) *httptest.ResponseRecorder {
+		return a.do(t.Context(), method, path, token, body)
+	}
+	get := func(path string) map[string]any {
+		t.Helper()
+		return expect(t, do("GET", path, adapterToken, ""), 200, "")
+	}
+	create := func(typ, name string) string {
+		t.Helper()
+		path := base + "/" + typ + "::configmaps:default:" + name
+		body := deleteBody
+		switch typ {
+		case "apply":
+			body = applyBody(name)
+		case "read":
+			body = `{"resource_id":"origin","target_version":"v1"}`
+		}
+		expect(t, do("PUT", path, adapterToken, body), 201, "")
+		return path
+	}
+
+	t.Run("OWN-3 applier cannot delete", func(t *testing.T) {
+		path := create("apply", "own3")
+		before := get(path)
+		expect(t, do("DELETE", path+"?version=1", applierToken, ""), 403, "HYPERFLEET-AUZ-001")
+		require.Equal(t, before, get(path))
+	})
+
+	t.Run("OWN-4 owner in the body is rejected", func(t *testing.T) {
+		path := base + "/apply::configmaps:default:own4"
+		body := strings.Replace(applyBody("own4"), `{"resource_id"`, `{"owner":"x","resource_id"`, 1)
+		expect(t, do("PUT", path, adapterToken, body), 400, "HYPERFLEET-VAL-002")
+		expect(t, do("GET", path, adapterToken, ""), 404, "HYPERFLEET-NTF-001")
+	})
+
+	t.Run("CAS-3 status write needs version on apply and delete", func(t *testing.T) {
+		for _, typ := range []string{"apply", "delete"} {
+			path := create(typ, "cas3-"+typ)
+			before := get(path)
+			expect(t, do("PUT", path+"/status", applierToken, strings.Replace(statusBody(1, "Applied"), `"version":1,`, "", 1)),
+				400, "HYPERFLEET-VAL-001")
+			require.Equal(t, before, get(path))
+		}
+	})
+
+	t.Run("CAS-3 delete status write checks the version", func(t *testing.T) {
+		path := create("delete", "cas3-delcas")
+		before := get(path)
+		stale := do("PUT", path+"/status", applierToken, statusBody(2, "Deleted"))
+		problem := expect(t, stale, 409, "HYPERFLEET-CNF-002")
+		require.Equal(t, float64(2), problem["expected_version"])
+		require.Equal(t, float64(1), problem["actual_version"])
+		require.Equal(t, before, get(path))
+		expect(t, do("PUT", path+"/status", applierToken, statusBody(1, "Deleted")), 204, "")
+		after := get(path)
+		require.Equal(t, float64(2), after["version"])
+		require.Equal(t, before["generation"], after["generation"])
+		require.NotNil(t, after["status"])
+		stored := after
+		expect(t, do("PUT", path+"/status", applierToken, statusBody(1, "Other")), 409, "HYPERFLEET-CNF-002")
+		require.Equal(t, stored, get(path))
+	})
+
+	t.Run("CAS-3 read status write needs no version", func(t *testing.T) {
+		path := create("read", "cas3-read")
+		before := get(path)
+		status := strings.Replace(statusBody(1, "Read"), `"version":1,`, "", 1)
+		expect(t, do("PUT", path+"/status", applierToken, status), 204, "")
+		after := get(path)
+		require.Equal(t, before["version"], after["version"])
+		require.Equal(t, before["generation"], after["generation"])
+		require.NotNil(t, after["status"])
+	})
+
+	t.Run("CAS-3 generation advances only when kubeContent changes", func(t *testing.T) {
+		path := create("apply", "cas3-gen")
+		changed := `{"version":1,` + strings.TrimPrefix(strings.ReplaceAll(applyBody("cas3-gen"), `"value"`, `"changed"`), "{")
+		expect(t, do("PUT", path, adapterToken, changed), 200, "")
+		first := get(path)
+		require.Equal(t, float64(2), first["generation"])
+		require.Equal(t, float64(2), first["version"])
+		identical := strings.Replace(changed, `"version":1`, `"version":2`, 1)
+		expect(t, do("PUT", path, adapterToken, identical), 200, "")
+		second := get(path)
+		require.Equal(t, float64(2), second["generation"])
+		require.Equal(t, float64(3), second["version"])
+	})
+
+	t.Run("CAS-9 delete version is required and numeric", func(t *testing.T) {
+		path := create("apply", "cas9")
+		before := get(path)
+		expect(t, do("DELETE", path, adapterToken, ""), 400, "HYPERFLEET-VAL-001")
+		expect(t, do("DELETE", path+"?version=abc", adapterToken, ""), 400, "HYPERFLEET-VAL-004")
+		require.Equal(t, before, get(path))
+	})
+
+	t.Run("CAS-10 stale version conflicts before ownership", func(t *testing.T) {
+		path := create("apply", "cas10")
+		before := get(path)
+		differing := func(version int) string {
+			return fmt.Sprintf(`{"version":%d,`, version) +
+				strings.TrimPrefix(strings.ReplaceAll(applyBody("cas10"), `"value"`, `"rejected"`), "{")
+		}
+		expect(t, do("PUT", path, otherToken, differing(5)), 409, "HYPERFLEET-CNF-002")
+		require.Equal(t, before, get(path))
+		expect(t, do("DELETE", path+"?version=5", otherToken, ""), 409, "HYPERFLEET-CNF-002")
+		require.Equal(t, before, get(path))
+		expect(t, do("PUT", path, otherToken, differing(1)), 409, "HYPERFLEET-CNF-004")
+		require.Equal(t, before, get(path))
+		expect(t, do("DELETE", path+"?version=1", otherToken, ""), 409, "HYPERFLEET-CNF-004")
+		require.Equal(t, before, get(path))
+	})
+
+	t.Run("SWP-1 sweeper writes only delete desires", func(t *testing.T) {
+		applyPath := base + "/apply::configmaps:default:swp1"
+		readPath := base + "/read::configmaps:default:swp1"
+		expect(t, do("PUT", applyPath, sweeperToken, applyBody("swp1")), 403, "HYPERFLEET-AUZ-001")
+		expect(t, do("PUT", readPath, sweeperToken, `{"resource_id":"origin","target_version":"v1"}`),
+			403, "HYPERFLEET-AUZ-001")
+		expect(t, do("PUT", applyPath+"/status", sweeperToken, statusBody(1, "Applied")), 403, "HYPERFLEET-AUZ-001")
+		expect(t, do("GET", applyPath, adapterToken, ""), 404, "HYPERFLEET-NTF-001")
+		expect(t, do("GET", readPath, adapterToken, ""), 404, "HYPERFLEET-NTF-001")
+	})
+
+	t.Run("SWP-2 sweeper takes the owner of its delete desire", func(t *testing.T) {
+		applyPath := create("apply", "swp2")
+		before := get(applyPath)
+		path := base + "/delete::configmaps:default:swp2"
+		expect(t, do("PUT", path, otherToken, deleteBody), 409, "HYPERFLEET-CNF-004")
+		require.Equal(t, before, get(applyPath))
+		expect(t, do("GET", path, adapterToken, ""), 404, "HYPERFLEET-NTF-001")
+		expect(t, do("PUT", path, sweeperToken, deleteBody), 201, "")
+		require.Equal(t, authtest.SweeperID, get(path)["owner"])
+	})
+}
+
+func TestRESTListAndIdentifiers(t *testing.T) {
+	f := postgresFixture(t)
+	f.migrate(t)
+	a := mountAPI(t, f.runtime(t, 2), time.Second, 5*time.Second)
+	token := a.token(t, auth.ClassFleetScoped, adapter, partition)
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		return a.do(t.Context(), method, path, token, body)
+	}
+	const applies = 101
+	want := map[string]map[string]any{}
+	reference := func(typ, name string, version int) map[string]any {
+		return map[string]any{
+			"type": typ, "group": "", "resource": "configmaps", "namespace": "default",
+			"name": name, "version": float64(version),
+		}
+	}
+	for i := range applies {
+		name := fmt.Sprintf("a%03d", i)
+		expect(t, do("PUT", base+"/apply::configmaps:default:"+name, applyBody(name)), 201, "")
+		want["apply::configmaps:default:"+name] = reference("apply", name, 1)
+	}
+	// A record past version 1 shows that a reference reports its own version.
+	updated := `{"version":1,` + strings.TrimPrefix(strings.ReplaceAll(applyBody("a050"), `"value"`, `"changed"`), "{")
+	expect(t, do("PUT", base+"/apply::configmaps:default:a050", updated), 200, "")
+	want["apply::configmaps:default:a050"] = reference("apply", "a050", 2)
+	expect(t, do("PUT", base+"/delete::configmaps:default:zdel", deleteBody), 201, "")
+	expect(t, do("PUT", base+"/read::configmaps:default:zread", `{"resource_id":"origin","target_version":"v1"}`), 201, "")
+	want["delete::configmaps:default:zdel"] = reference("delete", "zdel", 1)
+	readRef := reference("read", "zread", 1)
+	readRef["target_version"] = "v1"
+	want["read::configmaps:default:zread"] = readRef
+
+	key := func(item any) string {
+		m, ok := item.(map[string]any)
+		require.True(t, ok)
+		return fmt.Sprintf("%s:%s:%s:%s:%s", m["type"], m["group"], m["resource"], m["namespace"], m["name"])
+	}
+	// walk follows next_cursor and requires each desire exactly once.
+	walk := func(query string) []map[string]any {
+		t.Helper()
+		var pages []map[string]any
+		seen := map[string]map[string]any{}
+		path := base + query
+		for {
+			page := expect(t, do("GET", path, ""), 200, "")
+			pages = append(pages, page)
+			for member := range page {
+				require.Contains(t, []string{"items", "next_cursor"}, member, "a page carries no total count")
+			}
+			items, ok := page["items"].([]any)
+			require.True(t, ok)
+			for _, item := range items {
+				require.NotContains(t, seen, key(item), "duplicate %s", key(item))
+				ref, ok := item.(map[string]any)
+				require.True(t, ok)
+				seen[key(item)] = ref
+			}
+			cursor, more := page["next_cursor"].(string)
+			if !more {
+				break
+			}
+			path = base + query + "&cursor=" + url.QueryEscape(cursor)
+		}
+		require.Equal(t, want, seen)
+		return pages
+	}
+
+	t.Run("PAG-1 default limit and cursor", func(t *testing.T) {
+		pages := walk("?")
+		require.Len(t, pages, 2)
+		first, ok := pages[0]["items"].([]any)
+		require.True(t, ok)
+		require.Len(t, first, 100)
+		second, ok := pages[1]["items"].([]any)
+		require.True(t, ok)
+		require.Len(t, second, 3)
+		require.Equal(t, "apply", second[0].(map[string]any)["type"])
+	})
+
+	t.Run("PAG-1 small pages cross type boundaries", func(t *testing.T) {
+		pages := walk("?limit=2")
+		require.Len(t, pages, (len(want)+1)/2)
+	})
+
+	t.Run("PAG-1 limit bounds and bad cursor", func(t *testing.T) {
+		page := expect(t, do("GET", base+"?limit=1000", ""), 200, "")
+		items, ok := page["items"].([]any)
+		require.True(t, ok)
+		require.Len(t, items, len(want))
+		for _, query := range []string{"?limit=0", "?limit=1001", "?cursor=not-a-cursor"} {
+			expect(t, do("GET", base+query, ""), 400, "HYPERFLEET-VAL-004")
+		}
+	})
+
+	t.Run("ERR-6 malformed identifiers", func(t *testing.T) {
+		for _, id := range []string{"apply:configmaps:default:x", "bogus::configmaps:default:x"} {
+			expect(t, do("GET", base+"/"+id, ""), 400, "HYPERFLEET-VAL-005")
+		}
+	})
+
+	t.Run("ERR-6 colon name round-trips", func(t *testing.T) {
+		const name = "system:aggregate-to-view"
+		path := base + "/apply:rbac.authorization.k8s.io:clusterroles::" + name
+		kube := fmt.Sprintf(`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole",`+
+			`"metadata":{"name":%q},"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get"]}]}`, name)
+		expect(t, do("PUT", path, `{"resource_id":"origin","kubeContent":`+kube+`}`), 201, "")
+		got := expect(t, do("GET", path, ""), 200, "")
+		require.Equal(t, name, got["name"])
+		var wantKube map[string]any
+		require.NoError(t, json.Unmarshal([]byte(kube), &wantKube))
+		gotKube, ok := got["kubeContent"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, wantKube, gotKube)
+	})
+
+	t.Run("ERR-6 kubeContent name must match the path", func(t *testing.T) {
+		path := base + "/apply::configmaps:default:mismatch"
+		expect(t, do("PUT", path, applyBody("other")), 422, "HYPERFLEET-VAL-002")
+		expect(t, do("GET", path, ""), 404, "HYPERFLEET-NTF-001")
+	})
+}
+
+type countQueries struct{ n atomic.Int64 }
+
+func (c *countQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.n.Add(1)
+	return ctx
+}
+
+func (*countQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestRejectedWristbandSkipsDatabase(t *testing.T) {
+	f := postgresFixture(t)
+	f.migrate(t)
+	var counter countQueries
+	cfg := f.runtime(t, 2).Config()
+	cfg.ConnConfig.Tracer = &counter
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, pool.Ping(t.Context()))
+	a := mountAPI(t, pool, time.Second, 5*time.Second)
+	claims := func() jwt.MapClaims {
+		return authtest.Claims(string(auth.ClassFleetScoped), adapter, partition)
+	}
+	expired := claims()
+	expired["exp"] = time.Now().Add(-time.Hour).Unix()
+	badPartition := claims()
+	badPartition[authtest.PartitionClaim] = "Not_A_Label"
+	for _, tc := range []struct{ name, token, code string }{
+		{"bad signature", a.signer.SignWithKey(t, claims(), authtest.NewUntrustedKey(t), a.signer.KID()), auth.CodeInvalid},
+		{"unknown kid", a.signer.SignWithKey(t, claims(), a.signer.CurrentKey(t), "unknown-kid"), auth.CodeInvalid},
+		{"expired", a.signer.Sign(t, expired), auth.CodeExpired},
+		{"partition claim is not a DNS-1123 label", a.signer.Sign(t, badPartition), auth.CodeInvalid},
+		{"missing", "", auth.CodeMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := counter.n.Load()
+			expect(t, a.do(t.Context(), "GET", base, tc.token, ""), 401, tc.code)
+			require.Equal(t, before, counter.n.Load(), "a rejected Wristband reached the database")
+		})
+	}
+	before := counter.n.Load()
+	expect(t, a.do(t.Context(), "GET", base, a.token(t, auth.ClassFleetScoped, adapter, partition), ""), 200, "")
+	require.Greater(t, counter.n.Load(), before, "the query counter does not count")
 }

@@ -37,6 +37,7 @@ CONTAINER_TOOL ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/
 TOOL_MOD := tools/go.mod
 gotool = "$(GO)" tool -modfile="$(TOOL_MOD)" $(1)
 GOLANGCI_LINT := $(call gotool,golangci-lint)
+GOTESTSUM := $(call gotool,gotestsum)
 
 # ==== Helm chart ====
 HELM ?= helm
@@ -83,7 +84,7 @@ test: generate ## Run unit tests with the race detector
 
 .PHONY: test-integration
 test-integration: generate ## Run integration tests against disposable TLS PostgreSQL (requires Docker)
-	$(GO) test -race -tags=integration -count=1 ./test/integration/...
+	$(GOTESTSUM) --format standard-verbose $(if $(ARTIFACT_DIR),--junitfile "$(ARTIFACT_DIR)/junit_integration.xml") -- -race -tags=integration -count=1 ./test/integration/...
 
 .PHONY: test-all
 test-all: fmt-check vet lint test test-helm ## Run every check a presubmit runs
@@ -202,4 +203,4 @@ validate-tekton: ## Parse the Konflux PipelineRuns as YAML
 	@echo "OK: .tekton PipelineRuns parse"
 
 .PHONY: ci-validate
-ci-validate: fmt-check vet lint test validate-tekton test-helm ## Run everything CI runs, except the image build
+ci-validate: fmt-check vet lint test validate-tekton test-helm ## Run everything CI runs, except the image build and the integration tests
