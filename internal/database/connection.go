@@ -136,7 +136,10 @@ func connectionConfig(opts config.Database) (*pgxpool.Config, error) {
 		"target_session_attrs": {"any"}, "min_protocol_version": {"3.0"}, "max_protocol_version": {"3.0"},
 		"channel_binding": {"prefer"}, "require_auth": {""},
 	}
-	cfg, err := pgxpool.ParseConfig("postgresql://?" + params.Encode())
+	// pgx follows libpq URI rules and reads '+' as a literal plus. Encode
+	// spaces as %20. Literal plus signs are already escaped as %2B.
+	query := strings.ReplaceAll(params.Encode(), "+", "%20")
+	cfg, err := pgxpool.ParseConfig("postgresql://?" + query)
 	if err != nil {
 		// pgx parse errors may carry the connection string. Return the setting
 		// names, not the driver error or the values supplied to it.
