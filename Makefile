@@ -84,7 +84,7 @@ test: generate ## Run unit tests with the race detector
 
 .PHONY: test-integration
 test-integration: generate ## Run integration tests against disposable TLS PostgreSQL (requires Docker)
-	$(GOTESTSUM) --format standard-verbose $(if $(ARTIFACT_DIR),--junitfile "$(ARTIFACT_DIR)/junit_integration.xml") -- -race -tags=integration -count=1 ./test/integration/...
+	$(GOTESTSUM) --format standard-verbose -- -race -tags=integration -count=1 ./test/integration/...
 
 .PHONY: test-all
 test-all: fmt-check vet lint test test-helm ## Run every check a presubmit runs

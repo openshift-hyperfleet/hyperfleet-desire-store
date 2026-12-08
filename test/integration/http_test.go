@@ -466,11 +466,11 @@ func TestRESTWriteRules(t *testing.T) {
 	do := func(method, path, token, body string) *httptest.ResponseRecorder {
 		return a.do(t.Context(), method, path, token, body)
 	}
-	get := func(path string) map[string]any {
+	get := func(t *testing.T, path string) map[string]any {
 		t.Helper()
 		return expect(t, do("GET", path, adapterToken, ""), 200, "")
 	}
-	create := func(typ, name string) string {
+	create := func(t *testing.T, typ, name string) string {
 		t.Helper()
 		path := base + "/" + typ + "::configmaps:default:" + name
 		body := deleteBody
@@ -485,10 +485,10 @@ func TestRESTWriteRules(t *testing.T) {
 	}
 
 	t.Run("OWN-3 applier cannot delete", func(t *testing.T) {
-		path := create("apply", "own3")
-		before := get(path)
+		path := create(t, "apply", "own3")
+		before := get(t, path)
 		expect(t, do("DELETE", path+"?version=1", applierToken, ""), 403, "HYPERFLEET-AUZ-001")
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 	})
 
 	t.Run("OWN-4 owner in the body is rejected", func(t *testing.T) {
@@ -500,80 +500,80 @@ func TestRESTWriteRules(t *testing.T) {
 
 	t.Run("CAS-3 status write needs version on apply and delete", func(t *testing.T) {
 		for _, typ := range []string{"apply", "delete"} {
-			path := create(typ, "cas3-"+typ)
-			before := get(path)
+			path := create(t, typ, "cas3-"+typ)
+			before := get(t, path)
 			expect(t, do("PUT", path+"/status", applierToken, strings.Replace(statusBody(1, "Applied"), `"version":1,`, "", 1)),
 				400, "HYPERFLEET-VAL-001")
-			require.Equal(t, before, get(path))
+			require.Equal(t, before, get(t, path))
 		}
 	})
 
 	t.Run("CAS-3 delete status write checks the version", func(t *testing.T) {
-		path := create("delete", "cas3-delcas")
-		before := get(path)
+		path := create(t, "delete", "cas3-delcas")
+		before := get(t, path)
 		stale := do("PUT", path+"/status", applierToken, statusBody(2, "Deleted"))
 		problem := expect(t, stale, 409, "HYPERFLEET-CNF-002")
 		require.Equal(t, float64(2), problem["expected_version"])
 		require.Equal(t, float64(1), problem["actual_version"])
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 		expect(t, do("PUT", path+"/status", applierToken, statusBody(1, "Deleted")), 204, "")
-		after := get(path)
+		after := get(t, path)
 		require.Equal(t, float64(2), after["version"])
 		require.Equal(t, before["generation"], after["generation"])
 		require.NotNil(t, after["status"])
 		stored := after
 		expect(t, do("PUT", path+"/status", applierToken, statusBody(1, "Other")), 409, "HYPERFLEET-CNF-002")
-		require.Equal(t, stored, get(path))
+		require.Equal(t, stored, get(t, path))
 	})
 
 	t.Run("CAS-3 read status write needs no version", func(t *testing.T) {
-		path := create("read", "cas3-read")
-		before := get(path)
+		path := create(t, "read", "cas3-read")
+		before := get(t, path)
 		status := strings.Replace(statusBody(1, "Read"), `"version":1,`, "", 1)
 		expect(t, do("PUT", path+"/status", applierToken, status), 204, "")
-		after := get(path)
+		after := get(t, path)
 		require.Equal(t, before["version"], after["version"])
 		require.Equal(t, before["generation"], after["generation"])
 		require.NotNil(t, after["status"])
 	})
 
 	t.Run("CAS-3 generation advances only when kubeContent changes", func(t *testing.T) {
-		path := create("apply", "cas3-gen")
+		path := create(t, "apply", "cas3-gen")
 		changed := `{"version":1,` + strings.TrimPrefix(strings.ReplaceAll(applyBody("cas3-gen"), `"value"`, `"changed"`), "{")
 		expect(t, do("PUT", path, adapterToken, changed), 200, "")
-		first := get(path)
+		first := get(t, path)
 		require.Equal(t, float64(2), first["generation"])
 		require.Equal(t, float64(2), first["version"])
 		identical := strings.Replace(changed, `"version":1`, `"version":2`, 1)
 		expect(t, do("PUT", path, adapterToken, identical), 200, "")
-		second := get(path)
+		second := get(t, path)
 		require.Equal(t, float64(2), second["generation"])
 		require.Equal(t, float64(3), second["version"])
 	})
 
 	t.Run("CAS-9 delete version is required and numeric", func(t *testing.T) {
-		path := create("apply", "cas9")
-		before := get(path)
+		path := create(t, "apply", "cas9")
+		before := get(t, path)
 		expect(t, do("DELETE", path, adapterToken, ""), 400, "HYPERFLEET-VAL-001")
 		expect(t, do("DELETE", path+"?version=abc", adapterToken, ""), 400, "HYPERFLEET-VAL-004")
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 	})
 
 	t.Run("CAS-10 stale version conflicts before ownership", func(t *testing.T) {
-		path := create("apply", "cas10")
-		before := get(path)
+		path := create(t, "apply", "cas10")
+		before := get(t, path)
 		differing := func(version int) string {
 			return fmt.Sprintf(`{"version":%d,`, version) +
 				strings.TrimPrefix(strings.ReplaceAll(applyBody("cas10"), `"value"`, `"rejected"`), "{")
 		}
 		expect(t, do("PUT", path, otherToken, differing(5)), 409, "HYPERFLEET-CNF-002")
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 		expect(t, do("DELETE", path+"?version=5", otherToken, ""), 409, "HYPERFLEET-CNF-002")
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 		expect(t, do("PUT", path, otherToken, differing(1)), 409, "HYPERFLEET-CNF-004")
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 		expect(t, do("DELETE", path+"?version=1", otherToken, ""), 409, "HYPERFLEET-CNF-004")
-		require.Equal(t, before, get(path))
+		require.Equal(t, before, get(t, path))
 	})
 
 	t.Run("SWP-1 sweeper writes only delete desires", func(t *testing.T) {
@@ -588,14 +588,14 @@ func TestRESTWriteRules(t *testing.T) {
 	})
 
 	t.Run("SWP-2 sweeper takes the owner of its delete desire", func(t *testing.T) {
-		applyPath := create("apply", "swp2")
-		before := get(applyPath)
+		applyPath := create(t, "apply", "swp2")
+		before := get(t, applyPath)
 		path := base + "/delete::configmaps:default:swp2"
 		expect(t, do("PUT", path, otherToken, deleteBody), 409, "HYPERFLEET-CNF-004")
-		require.Equal(t, before, get(applyPath))
+		require.Equal(t, before, get(t, applyPath))
 		expect(t, do("GET", path, adapterToken, ""), 404, "HYPERFLEET-NTF-001")
 		expect(t, do("PUT", path, sweeperToken, deleteBody), 201, "")
-		require.Equal(t, authtest.SweeperID, get(path)["owner"])
+		require.Equal(t, authtest.SweeperID, get(t, path)["owner"])
 	})
 }
 
@@ -631,13 +631,14 @@ func TestRESTListAndIdentifiers(t *testing.T) {
 	readRef["target_version"] = "v1"
 	want["read::configmaps:default:zread"] = readRef
 
-	key := func(item any) string {
+	key := func(t *testing.T, item any) string {
+		t.Helper()
 		m, ok := item.(map[string]any)
 		require.True(t, ok)
 		return fmt.Sprintf("%s:%s:%s:%s:%s", m["type"], m["group"], m["resource"], m["namespace"], m["name"])
 	}
 	// walk follows next_cursor and requires each desire exactly once.
-	walk := func(query string) []map[string]any {
+	walk := func(t *testing.T, query string) []map[string]any {
 		t.Helper()
 		var pages []map[string]any
 		seen := map[string]map[string]any{}
@@ -651,10 +652,10 @@ func TestRESTListAndIdentifiers(t *testing.T) {
 			items, ok := page["items"].([]any)
 			require.True(t, ok)
 			for _, item := range items {
-				require.NotContains(t, seen, key(item), "duplicate %s", key(item))
+				require.NotContains(t, seen, key(t, item), "duplicate %s", key(t, item))
 				ref, ok := item.(map[string]any)
 				require.True(t, ok)
-				seen[key(item)] = ref
+				seen[key(t, item)] = ref
 			}
 			cursor, more := page["next_cursor"].(string)
 			if !more {
@@ -667,7 +668,7 @@ func TestRESTListAndIdentifiers(t *testing.T) {
 	}
 
 	t.Run("PAG-1 default limit and cursor", func(t *testing.T) {
-		pages := walk("?")
+		pages := walk(t, "?")
 		require.Len(t, pages, 2)
 		first, ok := pages[0]["items"].([]any)
 		require.True(t, ok)
@@ -679,7 +680,7 @@ func TestRESTListAndIdentifiers(t *testing.T) {
 	})
 
 	t.Run("PAG-1 small pages cross type boundaries", func(t *testing.T) {
-		pages := walk("?limit=2")
+		pages := walk(t, "?limit=2")
 		require.Len(t, pages, (len(want)+1)/2)
 	})
 
