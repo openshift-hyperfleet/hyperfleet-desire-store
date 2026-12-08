@@ -20,7 +20,7 @@ FAILED=0
 SCENARIO_FAILED=0
 
 render() {
-  "$HELM" template "$RELEASE_NAME" "$CHART_DIR" --namespace default --values "$VALUES_FILE" "$@"
+  "$HELM" template "$RELEASE_NAME" "$CHART_DIR" --values "$VALUES_FILE" "$@"
 }
 
 run_test() {
