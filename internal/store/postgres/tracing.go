@@ -8,7 +8,6 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	hfl "github.com/openshift-hyperfleet/hyperfleet-logger"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	"go.opentelemetry.io/otel/trace"
@@ -30,7 +29,7 @@ func startSpan(ctx context.Context, op string) (context.Context, trace.Span) {
 		op+" "+dbCollection,
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(
-			attribute.String("db.system", "postgresql"),
+			semconv.DBSystemNamePostgreSQL,
 			semconv.DBOperationName(op),
 			semconv.DBCollectionName(dbCollection),
 		),

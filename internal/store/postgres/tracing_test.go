@@ -94,7 +94,7 @@ func assertDBSpanAttrs(t *testing.T, span tracetest.SpanStub, wantOp string) {
 	for _, kv := range span.Attributes {
 		attrs[kv.Key] = kv.Value.AsString()
 	}
-	assert.Equal(t, "postgresql", attrs["db.system"])
+	assert.Equal(t, "postgresql", attrs[semconv.DBSystemNameKey])
 	assert.Equal(t, wantOp, attrs[semconv.DBOperationNameKey])
 	assert.Equal(t, "desires", attrs[semconv.DBCollectionNameKey])
 }
