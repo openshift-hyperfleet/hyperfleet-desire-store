@@ -42,7 +42,7 @@ make run        # serve with text logs on :8000, :8080 and :9090; set the requir
 make test       # unit tests with the race detector
 make test-integration # conformance and HTTP tests with disposable TLS PostgreSQL; requires Docker
 make lint       # golangci-lint, pinned in tools/go.mod
-make ci-validate  # everything CI runs, except the image build
+make ci-validate  # everything CI runs, except the image build and the integration tests
 ```
 
 `make help` lists every target.

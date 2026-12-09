@@ -202,4 +202,4 @@ validate-tekton: ## Parse the Konflux PipelineRuns as YAML
 	@echo "OK: .tekton PipelineRuns parse"
 
 .PHONY: ci-validate
-ci-validate: fmt-check vet lint test validate-tekton test-helm ## Run everything CI runs, except the image build
+ci-validate: fmt-check vet lint test validate-tekton test-helm ## Run everything CI runs, except the image build and the integration tests
