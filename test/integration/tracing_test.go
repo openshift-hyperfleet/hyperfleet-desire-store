@@ -217,7 +217,7 @@ func assertChildDBSpan(t *testing.T, spans tracetest.SpanStubs, parent trace.Spa
 	for _, kv := range spans[i].Attributes {
 		attrs[kv.Key] = kv.Value.AsString()
 	}
-	assert.Equal(t, "postgresql", attrs["db.system"])
+	assert.Equal(t, "postgresql", attrs[semconv.DBSystemNameKey])
 	assert.Equal(t, wantOp, attrs[semconv.DBOperationNameKey])
 	assert.Equal(t, "desires", attrs[semconv.DBCollectionNameKey])
 }
