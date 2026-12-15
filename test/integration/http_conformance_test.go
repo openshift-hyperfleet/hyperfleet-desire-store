@@ -413,7 +413,7 @@ func (s *httpConformanceFixture) logTail() string {
 // every case starting empty, the same isolation the backend runs use.
 func (s *httpConformanceFixture) newStore(t *testing.T) *bridgeStore {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	_, err := s.pool.Exec(ctx, bridgeResetQuery)
 	require.NoError(t, err, "clearing the desires table between cases")
