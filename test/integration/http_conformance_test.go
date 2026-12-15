@@ -205,9 +205,8 @@ func newHTTPConformanceFixture(t *testing.T) *httpConformanceFixture {
 	s := &httpConformanceFixture{binary: bin}
 	s.fixture = postgresFixture(t)
 
-	ctx := context.Background()
 	s.containerID = s.container.GetContainerID()
-	inspect, inspectErr := s.container.Inspect(ctx)
+	inspect, inspectErr := s.container.Inspect(t.Context())
 	require.NoError(t, inspectErr, "inspecting PostgreSQL fixture mounts for cleanup verification")
 	for _, m := range inspect.Mounts {
 		if m.Type == "volume" {
@@ -220,7 +219,7 @@ func newHTTPConformanceFixture(t *testing.T) *httpConformanceFixture {
 
 	// Bounded migrate as the migration role, with the fixture password only
 	// in the child's environment.
-	migrateCtx, migrateCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	migrateCtx, migrateCancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer migrateCancel()
 	migrate := exec.CommandContext(migrateCtx, s.binary, append([]string{"migrate"}, s.dbArgs(migrationRole)...)...)
 	migrate.Env = serviceChildEnvironment(migrationPassword)
@@ -297,6 +296,10 @@ func (s *httpConformanceFixture) startServe(t *testing.T, mutate func([]string) 
 
 	logFile, err := os.Create(filepath.Join(filepath.Dir(s.tokenFile), "serve.log"))
 	require.NoError(t, err)
+	// Registered immediately so the log file closes even when cmd.Start
+	// fails. Cleanups run in reverse order, so on a successful start the
+	// process cleanup below stops the service before this close runs.
+	t.Cleanup(func() { require.NoError(t, logFile.Close()) })
 	s.serveLog = logFile
 	cmd := exec.Command(s.binary, args...)
 	cmd.Env = serviceChildEnvironment(appPassword)
@@ -315,10 +318,8 @@ func (s *httpConformanceFixture) startServe(t *testing.T, mutate func([]string) 
 	// the test output, because the fixture directory is removed afterward.
 	t.Cleanup(func() {
 		s.serve.stop(t)
-		tail := s.logTail()
-		require.NoError(t, logFile.Close())
 		if t.Failed() {
-			t.Logf("failed run: migrate output:\n%s\nservice log tail:\n%s", s.migrateOut, tail)
+			t.Logf("failed run: migrate output:\n%s\nservice log tail:\n%s", s.migrateOut, s.logTail())
 		}
 	})
 }
@@ -356,6 +357,8 @@ func (s *httpConformanceFixture) waitReady(t *testing.T) error {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
+			// Best-effort diagnostics: a read failure still leaves the
+			// status code as the failure message.
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 			return fmt.Errorf("authenticated read returned %d: %s", resp.StatusCode, string(body))
 		}
@@ -492,13 +495,19 @@ func (p *serveProcess) stop(t *testing.T) {
 	if p.cmd.Process == nil {
 		return
 	}
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	// A completed process is the expected state from an early exit; any
+	// other signal failure is a real teardown defect.
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("signaling service process: %v", err)
+	}
 	select {
 	case <-p.done:
 		return
 	case <-time.After(serveShutdownGrace):
 	}
-	_ = p.cmd.Process.Kill()
+	if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("killing service process: %v", err)
+	}
 	<-p.done
 }
 
@@ -761,7 +770,7 @@ func (b *bridgeStore) UpdateApplyDesireStatus(
 	ctx, cancel := b.bound(ctx)
 	defer cancel()
 	if err := b.status.WriteApplyStatus(ctx, id, status, version); err != nil {
-		return desire.ApplyDesire{}, err
+		return desire.ApplyDesire{}, fmt.Errorf("write apply status: %w", err)
 	}
 	return b.status.GetApplyDesire(ctx, id)
 }
@@ -772,7 +781,7 @@ func (b *bridgeStore) UpdateDeleteDesireStatus(
 	ctx, cancel := b.bound(ctx)
 	defer cancel()
 	if err := b.status.WriteDeleteStatus(ctx, id, status, version); err != nil {
-		return desire.DeleteDesire{}, err
+		return desire.DeleteDesire{}, fmt.Errorf("write delete status: %w", err)
 	}
 	return b.status.GetDeleteDesire(ctx, id)
 }
@@ -783,7 +792,7 @@ func (b *bridgeStore) UpdateReadDesireStatus(
 	ctx, cancel := b.bound(ctx)
 	defer cancel()
 	if err := b.status.WriteReadStatus(ctx, id, status); err != nil {
-		return desire.ReadDesire{}, err
+		return desire.ReadDesire{}, fmt.Errorf("write read status: %w", err)
 	}
 	return b.status.GetReadDesire(ctx, id)
 }

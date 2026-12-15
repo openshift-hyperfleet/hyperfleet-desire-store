@@ -71,7 +71,7 @@ generate: ## Generate OpenAPI types and client using oapi-codegen
 .PHONY: build
 build: generate ## Build the service binary into bin/
 	CGO_ENABLED=$(CGO_ENABLED) \
-		$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_PATH) ./cmd/$(BINARY_NAME)
+		$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o "$(BINARY_PATH)" ./cmd/$(BINARY_NAME)
 
 .PHONY: run
 run: build ## Run the service locally
